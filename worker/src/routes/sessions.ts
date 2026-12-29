@@ -94,7 +94,9 @@ sessionRoutes.get('/', async (c) => {
     .first<{ n: number }>();
 
   const { results } = await c.env.DB.prepare(
-    `SELECT ps.*, qb.name AS bank_name
+    `SELECT ps.id, ps.user_id, ps.bank_id, ps.mode, ps.total_count,
+            ps.correct_count, ps.wrong_count, ps.unanswered_count, ps.submitted_at,
+            qb.name AS bank_name
      FROM practice_sessions ps
      LEFT JOIN question_banks qb ON ps.bank_id = qb.id
      ${where}
