@@ -74,28 +74,6 @@ const App = {
         this.hideLoading();
         document.getElementById('login-page').classList.remove('hidden');
         document.getElementById('main-app').classList.add('hidden');
-        this.loadLoginStats();
-    },
-
-    /**
-     * 登录页左侧数据条。
-     * 数字来自公开只读接口；取不到就保持隐藏 —— 不编数据（原来插画上的
-     * 「68%」与「错题本 ×1」就是这么来的，已随插画删除）。
-     */
-    async loadLoginStats() {
-        const box = document.getElementById('login-stats');
-        if (!box || this._loginStatsLoaded) return;
-        try {
-            const stats = await API.getPublicStats();
-            const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
-            document.getElementById('login-stat-q').textContent = fmt(stats.question_count);
-            document.getElementById('login-stat-b').textContent = fmt(stats.bank_count);
-            document.getElementById('login-stat-p').textContent = fmt(stats.practice_count);
-            box.classList.remove('hidden');
-            this._loginStatsLoaded = true;
-        } catch (e) {
-            box.classList.add('hidden');
-        }
     },
 
     /** 登录失败的内联提示（替代原来的 alert） */

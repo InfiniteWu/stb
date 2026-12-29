@@ -278,162 +278,25 @@ textarea {
  * 颜色只有两种来源：设计令牌，以及白色/品牌色的 rgba() 叠加
  * （半透明只能靠 rgba，且不引入新的色相）。 */
 
+/* 登录页：只保留居中登录卡，不再有品牌展示区与公开数据计数 */
 .m-login {
-    display: flex;
-    flex-direction: column;
-    min-height: 100vh;
-    min-height: 100dvh;
-    background: var(--brand-900);
-}
-
-/* 品牌区：两层径向高光 + 主渐变，比单层线性渐变更有层次。
-   两处 rgba 分别是 brand-400 与 brand-200，没有引入新色相。 */
-.m-login-hero {
-    position: relative;
-    flex: 1;
-    padding: calc(var(--safe-top) + var(--space-4)) var(--space-5) var(--space-6);
-    background:
-        /* 文字区遮罩，放在第一层（最上）—— 与桌面端品牌区、分页 Banner 同一套
-           做法。光晕会把顶部提亮，没有它次要文字过不了 AA。 */
-        linear-gradient(
-            180deg,
-            rgba(15, 26, 24, 0.34) 0%,
-            rgba(15, 26, 24, 0.12) 70%,
-            rgba(15, 26, 24, 0) 100%
-        ),
-        radial-gradient(
-            120% 80% at 12% 0%,
-            rgba(45, 212, 191, 0.34) 0%,
-            rgba(45, 212, 191, 0) 60%
-        ),
-        radial-gradient(
-            90% 70% at 92% 22%,
-            rgba(153, 246, 228, 0.2) 0%,
-            rgba(153, 246, 228, 0) 62%
-        ),
-        linear-gradient(160deg, var(--brand-700) 0%, var(--brand-900) 100%);
-    color: var(--surface);
-}
-
-.m-login-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-}
-
-.m-login-logo {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: var(--space-8);
-    height: var(--space-8);
-    border-radius: var(--radius-md);
-    background: rgba(255, 255, 255, 0.16);
-    color: var(--surface);
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: calc(var(--safe-top) + var(--space-5)) var(--space-5)
+        calc(var(--safe-bottom) + var(--space-5));
+    background: var(--ink-100);
 }
 
-.m-login-logo svg {
-    width: 18px;
-    height: 18px;
-}
-
-.m-login-name {
-    font-size: 15px;
-    font-weight: 600;
-}
-
-/* 版本胶囊：把「v2.0 · 智能」推到最右 */
-.m-login-ver {
-    margin-left: auto;
-    padding: var(--space-1) var(--space-3);
-    border-radius: var(--radius-full);
-    background: rgba(255, 255, 255, 0.14);
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.96);
-}
-
-.m-login-greet {
-    margin-top: var(--space-6);
-    font-size: 13px;
-    color: rgba(255, 255, 255, 0.92);
-}
-
-.m-login-headline {
-    margin-top: var(--space-1);
-    font-size: 26px;
-    font-weight: 700;
-    line-height: 1.35;
-    letter-spacing: -0.01em;
-}
-
-/* 第二行用品牌色阶做渐变文字。
-   设计稿给的是 teal→amber 的暖色高亮，但全站约定只有 3 个色相
-   （品牌青绿 / 成功绿 / 警示红），引入琥珀就是第 4 个色相，
-   所以这里改成同色相内由亮到亮的渐变，保持「跳出来」的效果。 */
-.m-login-headline-hl {
-    background: linear-gradient(90deg, var(--brand-200) 0%, var(--brand-400) 100%);
-    background-clip: text;
-    -webkit-background-clip: text;
-    color: transparent;
-}
-
-.m-login-desc {
-    margin-top: var(--space-5);
-    font-size: 14px;
-    line-height: 1.6;
-    color: rgba(255, 255, 255, 0.92);
-}
-
-/* 玻璃数据条 */
-.m-login-stats {
-    display: flex;
-    margin-top: var(--space-5);
-    padding: var(--space-4) var(--space-2);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: var(--radius-lg);
-    background: rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-}
-
-.m-login-stat {
-    flex: 1;
-    text-align: center;
-}
-
-.m-login-stat + .m-login-stat {
-    border-left: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.m-login-stat b {
-    display: block;
-    font-size: 20px;
-    font-weight: 700;
-    line-height: 1.2;
-}
-
-.m-login-stat span {
-    display: block;
-    margin-top: var(--space-1);
-    font-size: 12px;
-    color: rgba(255, 255, 255, 0.9);
-}
-
-/* 抽屉式白卡：负 margin 让它压住品牌区，形成 bottom sheet 的层次 */
 .m-login-sheet {
-    position: relative;
-    margin-top: calc(var(--space-6) * -1);
-    padding: var(--space-6) var(--space-5) calc(var(--space-6) + var(--safe-bottom));
-    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    width: 100%;
+    max-width: 420px;
+    padding: var(--space-8) var(--space-5);
+    border-radius: var(--radius-lg);
     background: var(--surface);
-}
-
-.m-login-handle {
-    width: var(--space-10);
-    height: var(--space-1);
-    margin: 0 auto var(--space-5);
-    border-radius: var(--radius-full);
-    background: var(--ink-300);
+    box-shadow: var(--shadow-lg);
 }
 
 .m-login-title {

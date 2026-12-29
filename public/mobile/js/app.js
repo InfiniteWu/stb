@@ -184,33 +184,7 @@ const App = {
         document.getElementById('tabbar').style.display = 'none';
         page.innerHTML = `
             <div class="m-login">
-                <div class="m-login-hero">
-                    <div class="m-login-bar">
-                        <span class="m-login-logo" data-icon="brand"></span>
-                        <span class="m-login-name">二哥刷题宝</span>
-                        <span class="m-login-ver">v2.0 · 智能</span>
-                    </div>
-                    <div class="m-login-greet">👋 你好，欢迎回来</div>
-                    <h1 class="m-login-headline">
-                        继续你的<br>
-                        <span class="m-login-headline-hl">刷题进阶之旅</span>
-                    </h1>
-                    <p class="m-login-desc">海量真题题库 · 智能错题回顾 · 助你高效通过每一次考核</p>
-                    <div class="m-login-stats m-hidden" id="login-stats">
-                        <div class="m-login-stat">
-                            <b class="tnum" id="login-stat-q">—</b><span>道真题</span>
-                        </div>
-                        <div class="m-login-stat">
-                            <b class="tnum" id="login-stat-b">—</b><span>套题库</span>
-                        </div>
-                        <div class="m-login-stat">
-                            <b class="tnum" id="login-stat-p">—</b><span>次练习</span>
-                        </div>
-                    </div>
-                </div>
-
                 <div class="m-login-sheet">
-                    <div class="m-login-handle" aria-hidden="true"></div>
                     <h2 class="m-login-title">登录账号</h2>
                     <p class="m-login-subtitle">输入账号信息继续学习</p>
 
@@ -257,7 +231,6 @@ const App = {
                 </div>
             </div>`;
         this.hydrateIcons(page);
-        this.loadLoginStats();
 
         const userInput = document.getElementById('login-user');
         const passInput = document.getElementById('login-pass');
@@ -361,25 +334,6 @@ const App = {
             (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
         const sep = isIOS ? '&' : '?';
         return `sms:${ADMIN_PHONE}${sep}body=${encodeURIComponent(text)}`;
-    },
-
-    /**
-     * 登录页品牌数据条。
-     * 只显示接口返回的真实聚合数字；取不到就整条隐藏 —— 不编造数据。
-     */
-    async loadLoginStats() {
-        const box = document.getElementById('login-stats');
-        if (!box) return;
-        try {
-            const s = await API.getPublicStats();
-            const fmt = (n) => Number(n || 0).toLocaleString('zh-CN');
-            document.getElementById('login-stat-q').textContent = fmt(s.question_count);
-            document.getElementById('login-stat-b').textContent = fmt(s.bank_count);
-            document.getElementById('login-stat-p').textContent = fmt(s.practice_count);
-            box.classList.remove('m-hidden');
-        } catch {
-            box.classList.add('m-hidden');
-        }
     },
 
     // ══════════════════════════════════════════════════════════

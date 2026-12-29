@@ -6,6 +6,10 @@
 export interface Env {
   /** D1 数据库 */
   DB: D1Database;
+  /** 认证入口限流（匿名 key，仅信任 CF-Connecting-IP） */
+  AUTH_LIMITER?: RateLimit;
+  /** 已登录 API 限流（按用户 + 资源类型，delta 按题量计权） */
+  API_LIMITER?: RateLimit;
   /** 静态资源绑定（public/） */
   ASSETS: Fetcher;
   /** 运行环境标识 */

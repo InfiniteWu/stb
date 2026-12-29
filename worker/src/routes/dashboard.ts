@@ -30,34 +30,26 @@ dashboardRoutes.get('/', async (c) => {
   const { start, end } = todayBounds();
   const trend7 = recentDayBounds(TREND_DAYS);
 
-  // 七条统计用一次 batch 发出，减少往返；每条都命中索引
+  // 六条统计用一次 batch 发出，减少往返；每条都命中索引
   const results = await c.env.DB.batch<
     Record<string, unknown> & { n?: number; day?: string; total?: number; correct?: number }
   >([
-    // 1) 今日答题数
+    // 1) 今日答题数与答对数（同条件合并为一次扫描）
     c.env.DB.prepare(
-      `SELECT COUNT(*) AS n
+      `SELECT COUNT(*) AS n,
+              COALESCE(SUM(CASE WHEN pa.is_correct = 1 THEN 1 ELSE 0 END), 0) AS correct
        FROM practice_answers pa
        JOIN practice_sessions ps ON pa.session_id = ps.id
        WHERE ps.user_id = ? AND ps.submitted_at >= ? AND ps.submitted_at < ?`,
     ).bind(user.id, start, end),
 
-    // 2) 今日答对数
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS n
-       FROM practice_answers pa
-       JOIN practice_sessions ps ON pa.session_id = ps.id
-       WHERE ps.user_id = ? AND ps.submitted_at >= ? AND ps.submitted_at < ?
-         AND pa.is_correct = 1`,
-    ).bind(user.id, start, end),
-
-    // 3) 今日新增错题
+    // 2) 今日新增错题
     c.env.DB.prepare(
       `SELECT COUNT(*) AS n FROM wrong_book
        WHERE user_id = ? AND added_at >= ? AND added_at < ?`,
     ).bind(user.id, start, end),
 
-    // 4) 今日错题按题库分布
+    // 3) 今日错题按题库分布
     c.env.DB.prepare(
       `SELECT wb.bank_id, qb.name AS bank_name, COUNT(*) AS count
        FROM wrong_book wb
@@ -68,7 +60,7 @@ dashboardRoutes.get('/', async (c) => {
        ORDER BY count DESC`,
     ).bind(user.id, start, end),
 
-    // 5) 最近一次练习（跨题库错题练习 bank_id 为空，名称在下方兜底）
+    // 4) 最近一次练习（跨题库错题练习 bank_id 为空，名称在下方兜底）
     c.env.DB.prepare(
       `SELECT ps.id, ps.total_count, ps.correct_count, ps.wrong_count,
               ps.unanswered_count, ps.submitted_at, ps.mode,
@@ -80,7 +72,7 @@ dashboardRoutes.get('/', async (c) => {
        LIMIT 1`,
     ).bind(user.id),
 
-    // 6) 最近 7 天按北京自然日聚合。submitted_at 是北京时间字符串，前 10 位
+    // 5) 最近 7 天按北京自然日聚合。submitted_at 是北京时间字符串，前 10 位
     //    即日期；分组表达式只作用于已被 user_id + 时间范围命中的少量行，
     //    不会退化成全表扫描。
     c.env.DB.prepare(
@@ -92,20 +84,21 @@ dashboardRoutes.get('/', async (c) => {
        GROUP BY day`,
     ).bind(user.id, trend7.start, trend7.end),
 
-    // 7) 待复习错题数（错题本里 active 的条数）
+    // 6) 待复习错题数（错题本里 active 的条数）
     c.env.DB.prepare(
       `SELECT COUNT(*) AS n FROM wrong_book WHERE user_id = ? AND status = 'active'`,
     ).bind(user.id),
   ]);
 
   // batch 的结果顺序与语句顺序一致
-  const todayPracticeCount = results[0]?.results?.[0]?.n ?? 0;
-  const todayCorrectCount = results[1]?.results?.[0]?.n ?? 0;
-  const todayNewWrong = results[2]?.results?.[0]?.n ?? 0;
-  const perBank = results[3]?.results ?? [];
-  const recentRow = results[4]?.results?.[0];
-  const trendRows = results[5]?.results ?? [];
-  const wrongActiveCount = results[6]?.results?.[0]?.n ?? 0;
+  const todayRow = results[0]?.results?.[0];
+  const todayPracticeCount = todayRow?.n ?? 0;
+  const todayCorrectCount = todayRow?.correct ?? 0;
+  const todayNewWrong = results[1]?.results?.[0]?.n ?? 0;
+  const perBank = results[2]?.results ?? [];
+  const recentRow = results[3]?.results?.[0];
+  const trendRows = results[4]?.results ?? [];
+  const wrongActiveCount = results[5]?.results?.[0]?.n ?? 0;
 
   // 把有练习的日期铺进固定长度窗口，空白天补 0（accuracy 为 null）：
   // 前端因此不必自己排日历，也不会出现"今天缺一格"的错位

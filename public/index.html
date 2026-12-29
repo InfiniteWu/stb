@@ -23,64 +23,9 @@
         </div>
 
         <!-- ══════════════════════════════════════════════════════
-             登录页：整屏 12 栅格 —— 品牌展示 8 列 + 登录表单 4 列
+             登录页：只保留居中登录框
              ══════════════════════════════════════════════════════ -->
-        <div id="login-page" class="grid-12 hidden">
-            <!-- 品牌侧：与移动端登录页同一套语言（品牌条 / 招呼语 / 双色大标题 /
-                 副标题 / 真实数据条 / 功能说明）。原来那张「题目卡 + 68% 进度环 +
-                 错题本 ×1」的插画已删除 —— 那些数字是编造的，对还没登录的人
-                 展示「错题本 ×1」本身也说不通。 -->
-            <div class="login-visual">
-                <div class="login-visual-bg" aria-hidden="true"></div>
-                <div class="login-visual-inner">
-                    <div class="login-visual-body">
-                        <div class="login-brand-bar">
-                            <span class="login-brand-logo" data-icon="brand"></span>
-                            <span class="login-brand-title">二哥刷题宝</span>
-                            <span class="login-brand-ver">v2.0 · 智能</span>
-                        </div>
-
-                        <p class="login-greet">👋 你好，欢迎回来</p>
-                        <h1 class="login-headline">
-                            继续你的<br>
-                            <span class="login-headline-hl">刷题进阶之旅</span>
-                        </h1>
-                        <p class="login-subtitle">海量真题题库 · 智能错题回顾 · 助你高效通过每一次考核</p>
-
-                        <!-- 数字来自公开只读接口；取不到就整条不显示，不编数据 -->
-                        <div class="login-stats hidden" id="login-stats">
-                            <div class="login-stat">
-                                <b class="tnum" id="login-stat-q">—</b>
-                                <span>道真题</span>
-                            </div>
-                            <div class="login-stat">
-                                <b class="tnum" id="login-stat-b">—</b>
-                                <span>套题库</span>
-                            </div>
-                            <div class="login-stat">
-                                <b class="tnum" id="login-stat-p">—</b>
-                                <span>次练习</span>
-                            </div>
-                        </div>
-
-                        <ul class="login-features">
-                            <li class="login-feature">
-                                <span class="login-feature-icon" data-icon="upload"></span>
-                                <span>题库导入：支持 JSON 批量导入与自动统计</span>
-                            </li>
-                            <li class="login-feature">
-                                <span class="login-feature-icon" data-icon="list-checks"></span>
-                                <span>错题本：答错自动收录，连续答对自动移出</span>
-                            </li>
-                            <li class="login-feature">
-                                <span class="login-feature-icon" data-icon="bar-chart"></span>
-                                <span>练习记录：逐题回顾与正确率趋势</span>
-                            </li>
-                        </ul>
-                    </div>
-                </div>
-            </div>
-
+        <div id="login-page" class="hidden">
             <div class="login-form-side">
                 <div class="login-form-container">
                     <div class="login-form-brand">
@@ -236,6 +181,7 @@
     <script src="js/escape.js"></script>
     <script src="js/kdf.js"></script>
     <script src="js/icons.js"></script>
+    <script src="js/api-cache.js"></script>
     <script src="js/api.js"></script>
     <script src="js/app.js"></script>
 </body>

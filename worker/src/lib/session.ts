@@ -17,6 +17,9 @@ import { stampAfterDays, toBeijingStamp } from './time';
 /** 会话有效期（天） */
 export const SESSION_DAYS = 7;
 
+/** last_seen_at 的最小更新间隔（毫秒）：避免每个请求都消耗一行 D1 写入 */
+export const LAST_SEEN_THROTTLE_MS = 10 * 60_000;
+
 export const SESSION_COOKIE = '__Host-sid';
 
 /** 从 Cookie 头中取出会话 token */
@@ -123,11 +126,14 @@ export async function resolveSession(
     return null;
   }
 
-  // 惰性刷新活跃时间。条件里的 last_seen_at < now 让同一秒内的重复请求
-  // 不产生写入，省下 D1 的行写入配额（免费版每日 10 万行）。
+  // 惰性刷新活跃时间，降频到每 10 分钟最多一次：
+  // 免费版 D1 每日仅 10 万行写入，而每个已登录 API 请求都会解析会话。
+  // 用「10 分钟前」作为条件阈值，同一会话在窗口内不会重复写入；
+  // 字段与迁移暂时保留，待确认无外部依赖后再清理 schema。
+  const recent = toBeijingStamp(nowMs - LAST_SEEN_THROTTLE_MS);
   await db
     .prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ? AND last_seen_at < ?')
-    .bind(now, id, now)
+    .bind(now, id, recent)
     .run();
 
   return {

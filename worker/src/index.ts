@@ -13,12 +13,13 @@ import type { AppBindings } from './types';
 import { ApiError } from './lib/json';
 import { nowStamp } from './lib/time';
 import { loadSession } from './middleware/auth';
+import { apiRateLimit, authRateLimit } from './middleware/rate-limit';
+import { d1BudgetHeader } from './middleware/d1-budget';
 import { authRoutes } from './routes/auth';
 import { bankRoutes } from './routes/banks';
 import { dashboardRoutes } from './routes/dashboard';
 import { importRoutes } from './routes/import';
 import { practiceRoutes } from './routes/practice';
-import { publicRoutes } from './routes/public';
 import { questionRoutes } from './routes/questions';
 import { recordRoutes } from './routes/records';
 import { sessionRoutes } from './routes/sessions';
@@ -27,8 +28,25 @@ import { wrongBookRoutes } from './routes/wrongbook';
 
 const app = new Hono<AppBindings>();
 
-// 所有 /api/* 请求先解析会话，后续中间件按需拒绝
-app.use('/api/*', loadSession);
+// API 响应一律不缓存（_headers 只作用于静态资源，不会覆盖 Worker 响应）
+app.use('/api/*', async (c, next) => {
+  c.header('Cache-Control', 'no-store');
+  await next();
+});
+
+// 测试环境的 D1 读写计数响应头（生产零开销）
+app.use('/api/*', d1BudgetHeader);
+
+// 除健康检查外，所有 /api/* 请求先解析会话，后续中间件按需拒绝
+app.use('/api/*', async (c, next) => {
+  if (new URL(c.req.url).pathname === '/api/health') return next();
+  return loadSession(c, next);
+});
+
+// 匿名认证入口限流（只信任 CF-Connecting-IP），以及已登录 API 的默认限流
+app.use('/api/auth/challenge', authRateLimit);
+app.use('/api/auth/login', authRateLimit);
+app.use('/api/*', apiRateLimit);
 
 // ── 健康检查（部署冒烟用，不需要认证）──────────────────────
 app.get('/api/health', (c) =>
@@ -48,7 +66,6 @@ app.route('/api/sessions', sessionRoutes);
 app.route('/api/wrongbook', wrongBookRoutes);
 app.route('/api/dashboard', dashboardRoutes);
 app.route('/api/records', recordRoutes);
-app.route('/api/public', publicRoutes);
 app.route('/api/import', importRoutes);
 app.route('/api/users', userRoutes);
 
@@ -68,7 +85,7 @@ app.notFound((c) => {
 // 取代旧版 `catch (Exception $e)` —— 那会漏掉 PHP 8 的 Error/TypeError
 app.onError((err, c) => {
   if (err instanceof ApiError) {
-    return c.json({ error: err.message, code: err.code }, err.status);
+    return c.json({ error: err.message, code: err.code }, err.status, err.headers);
   }
 
   console.error('未处理异常:', err);

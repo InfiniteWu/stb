@@ -2020,233 +2020,29 @@ input[type="radio"]:focus-visible {
 
 
 /* ═══════════════════════════════════════════════════════════════
- * 17 · 登录页（8 / 4 分栏）
+ * 17 · 登录页（居中登录框）
  *
- * #login-page 同样是页面级 12 栅格：展示区占 1–8 列，表单区占 9–末列。
- * 列间距处露出的是 #login-page 的深色底，与左侧展示区连成一体，
- * 免得中间出现一条浅色缝。
+ * 品牌展示区与公开数据计数已移除：登录页只保留一张居中卡片，
+ * 不再触发 /api/public/stats，也不再依赖深色分栏背景。
  * ═══════════════════════════════════════════════════════════════ */
 
 #login-page {
-    display: grid;
-    grid-template-columns: repeat(var(--grid-cols), minmax(0, 1fr));
-    column-gap: var(--grid-gutter);
+    display: flex;
+    align-items: center;
+    justify-content: center;
     min-height: 100vh;
-    position: relative;
-    background: var(--brand-900);
-}
-
-.login-visual {
-    grid-column: 1 / 9;
-    position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    /* 深色品牌底上的默认文字色。必须显式声明：先前只有几个子元素各自写白，
-       品牌名与大标题靠继承，结果继承了 body 的 --ink-900（近黑），
-       在深青底上对比度约 1.4:1，几乎不可读。 */
-    color: var(--surface);
-    background: var(--brand-800);
-}
-
-/* 纯 CSS 分层背景：底色渐变 + 网格线 + 两处径向光晕 */
-.login-visual-bg {
-    position: absolute;
-    inset: 0;
-    z-index: 0;
-    background:
-        /* 文字区遮罩，放在第一层（最上）—— 与分页 Banner 的 scrim 同一套做法。
-           光晕会把左上角提亮，没有它的话次要文字在最亮处过不了 AA。 */
-        linear-gradient(
-            90deg,
-            rgba(15, 26, 24, 0.34) 0%,
-            rgba(15, 26, 24, 0.12) 70%,
-            rgba(15, 26, 24, 0) 100%
-        ),
-        radial-gradient(120% 90% at 12% 8%, rgba(45, 212, 191, 0.35), rgba(45, 212, 191, 0) 55%),
-        radial-gradient(90% 80% at 88% 92%, rgba(13, 148, 136, 0.45), rgba(13, 148, 136, 0) 60%),
-        repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.06) 0 1px, rgba(255, 255, 255, 0) 1px 32px),
-        repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.06) 0 1px, rgba(255, 255, 255, 0) 1px 32px),
-        linear-gradient(150deg, var(--brand-900), var(--brand-700) 55%, var(--brand-500));
-}
-
-.login-visual-inner {
-    position: relative;
-    z-index: 2;
-    flex: 1;
-    align-self: stretch;
-    display: flex;
-    align-items: center;
-    padding: var(--space-16) var(--space-12);
-}
-
-/* 品牌区主体：与移动端登录页同一套内容（品牌条 / 招呼语 / 双色大标题 /
-   副标题 / 真实数据条 / 功能说明），只是桌面端更宽松、字号大一档。 */
-.login-visual-body {
-    width: 100%;
-    max-width: 560px;
-}
-
-/* 品牌条整行按「标题」处理：书页图标与名称都给足字号，
-   版本胶囊跟着放大但保持徽章的次级感（比名称小一档）。 */
-.login-brand-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--space-4);
-}
-
-.login-brand-logo {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 48px;
-    height: 48px;
-    flex-shrink: 0;
-    border-radius: var(--radius-lg);
-    background: rgba(255, 255, 255, 0.16);
-    color: var(--surface);
-}
-
-.login-brand-logo svg {
-    width: 28px;
-    height: 28px;
-}
-
-.login-brand-title {
-    font-size: 30px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-}
-
-/* 版本胶囊：与移动端同一处标记 */
-.login-brand-ver {
-    /* 贴着品牌名，而不是靠 auto margin 飘到正文框右端 ——
-       桌面端正文宽 560px，飘过去的落点看起来是随意的 */
-    margin-left: var(--space-2);
-    padding: var(--space-1) var(--space-3);
-    border-radius: var(--radius-full);
-    background: rgba(255, 255, 255, 0.14);
-    font-size: 13px;
-    color: rgba(255, 255, 255, 0.96);
-}
-
-.login-greet {
-    margin-top: var(--space-12);
-    font-size: 15px;
-    color: rgba(255, 255, 255, 0.92);
-}
-
-.login-headline {
-    margin-top: var(--space-2);
-    font-size: clamp(32px, 3.4vw, 44px);
-    font-weight: 700;
-    line-height: 1.25;
-    letter-spacing: -0.02em;
-}
-
-/* 第二行用品牌色阶做渐变文字。设计稿给的是暖色高亮，但全站约定只有
-   3 个色相（品牌青绿 / 成功绿 / 警示红），引琥珀就是第 4 个色相。 */
-.login-headline-hl {
-    background: linear-gradient(90deg, var(--brand-200) 0%, var(--brand-400) 100%);
-    background-clip: text;
-    -webkit-background-clip: text;
-    color: transparent;
-}
-
-.login-subtitle {
-    margin-top: var(--space-5);
-    font-size: 16px;
-    line-height: 1.6;
-    color: rgba(255, 255, 255, 0.92);
-}
-
-/* 玻璃数据条：数字来自公开只读接口，取不到时整条不渲染 */
-.login-stats {
-    display: flex;
-    margin-top: var(--space-8);
-    padding: var(--space-5) var(--space-4);
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: var(--radius-lg);
-    background: rgba(255, 255, 255, 0.08);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
-}
-
-.login-stat {
-    flex: 1;
-    text-align: center;
-}
-
-.login-stat + .login-stat {
-    border-left: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.login-stat b {
-    display: block;
-    font-size: 34px;
-    font-weight: 700;
-    line-height: 1.15;
-    letter-spacing: -0.02em;
-}
-
-.login-stat span {
-    display: block;
-    margin-top: var(--space-1);
-    font-size: 13px;
-    color: rgba(255, 255, 255, 0.9);
-}
-
-.login-features {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-3);
-    margin-top: var(--space-8);
-    /* 全局重置只清了内外边距，列表符号要单独去掉 */
-    list-style: none;
-}
-
-.login-feature {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: var(--space-3);
-    font-size: 14px;
-    color: rgba(255, 255, 255, 0.92);
-}
-
-.login-feature svg {
-    width: 20px;
-    height: 20px;
-    flex-shrink: 0;
-    fill: none;
-    stroke: currentColor;
-}
-
-.login-feature-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    flex-shrink: 0;
-    color: var(--brand-200);
-}
-
-/* 图标由 icons.js 注入到占位元素内部，只给外层定尺寸不够 ——
-   内层 <svg> 也需要自己的尺寸，否则会按默认替换元素尺寸撑开。 */
-.login-feature-icon > svg {
-    width: 20px;
-    height: 20px;
+    padding: var(--space-6);
+    background: var(--ink-100);
 }
 
 .login-form-side {
-    grid-column: 9 / -1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: var(--space-12) var(--space-8);
+    width: 100%;
+    max-width: 420px;
+    padding: var(--space-10) var(--space-8);
+    border: 1px solid var(--ink-200);
+    border-radius: var(--radius-lg);
     background: var(--surface);
+    box-shadow: var(--shadow-lg);
 }
 
 .login-form-container {
@@ -2714,19 +2510,10 @@ input[type="radio"]:focus-visible {
 /* ═══════════════════════════════════════════════════════════════
  * 20 · 响应式 · 断点 1280px
  *
- * 登录页改为 7 / 5 分栏；侧栏变窄，导航降一档字号；
- * 题库卡由 4 列变 6 列（一行两张）。
+ * 侧栏变窄，导航降一档字号；题库卡由 4 列变 6 列（一行两张）。
  * ═══════════════════════════════════════════════════════════════ */
 
 @media (max-width: 1280px) {
-    .login-visual {
-        grid-column: 1 / 8;
-    }
-
-    .login-form-side {
-        grid-column: 8 / -1;
-    }
-
     .bank-card {
         grid-column: span 6;
     }
@@ -2873,65 +2660,8 @@ input[type="radio"]:focus-visible {
         gap: var(--space-6);
     }
 
-    /* 登录页：单列 + 240px 品牌横幅 */
-    #login-page {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
-    .login-visual {
-        grid-column: 1 / -1;
-        min-height: 240px;
-    }
-
-    .login-visual-inner {
-        align-items: center;
-        padding: var(--space-6);
-    }
-
-    /* 240px 的品牌带只放得下品牌条与大标题，其余收起；
-       品牌条也收一档，否则会和下面的大标题抢注意力 */
-    .login-visual-body {
-        max-width: none;
-    }
-
-    .login-brand-bar {
-        gap: var(--space-3);
-    }
-
-    .login-brand-logo {
-        width: 40px;
-        height: 40px;
-        border-radius: var(--radius-md);
-    }
-
-    .login-brand-logo svg {
-        width: 24px;
-        height: 24px;
-    }
-
-    .login-brand-title {
-        font-size: 24px;
-    }
-
-    .login-greet,
-    .login-subtitle,
-    .login-stats,
-    .login-features {
-        display: none;
-    }
-
-    .login-headline {
-        margin-top: var(--space-3);
-        font-size: 26px;
-    }
-
     .login-form-side {
-        grid-column: 1 / -1;
-        padding: var(--space-10) var(--space-6);
-    }
-
-    .login-form-container {
-        max-width: 400px;
+        padding: var(--space-8) var(--space-6);
     }
 }
 

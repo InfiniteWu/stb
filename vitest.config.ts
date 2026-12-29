@@ -11,7 +11,11 @@ import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-pool-worker
 export default defineConfig(async () => {
     const allMigrations = await readD1Migrations('./worker/migrations');
     const schemaMigrations = allMigrations.filter(
-        (m) => m.name.startsWith('0001') || m.name.startsWith('0003'),
+        (m) =>
+            m.name.startsWith('0001') ||
+            m.name.startsWith('0003') ||
+            m.name.startsWith('0004') ||
+            m.name.startsWith('0005'),
     );
 
     return {

@@ -40,9 +40,17 @@ const read = (p) => readFileSync(resolve(REPO, p), 'utf8');
  *   .admin-only      —— app.js 通过内联 display 控制显隐
  *   .start-practice  —— 移动端事件委托的判定依据，样式由 .m-btn 系列承担
  *   .recite-bank     —— 同上，背题入口按钮的 JS 钩子，样式由 .m-btn 系列承担
+ *   .only-unanswered —— 移动端「仅未答」复选框的 JS 选择器钩子
+ *   .clear-state     —— 移动端「清空记录」按钮的 JS 选择器钩子
  * 除此之外不应出现「用了但没有样式」的类名。
  */
-const STYLELESS_HOOKS = new Set(['admin-only', 'start-practice', 'recite-bank']);
+const STYLELESS_HOOKS = new Set([
+    'admin-only',
+    'start-practice',
+    'recite-bank',
+    'only-unanswered',
+    'clear-state',
+]);
 
 let failures = 0;
 

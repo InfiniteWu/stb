@@ -14,41 +14,56 @@ const API = {
     IMPORT_BATCH_SIZE: 30,
 
     async request(method, path, data) {
-        const options = {
-            method: method,
-            headers: {},
-            credentials: 'same-origin',
+        const doFetch = async () => {
+            const options = {
+                method: method,
+                headers: {},
+                credentials: 'same-origin',
+            };
+
+            if (data !== undefined && data !== null) {
+                options.headers['Content-Type'] = 'application/json';
+                options.body = JSON.stringify(data);
+            }
+
+            let response;
+            try {
+                response = await fetch(this.baseUrl + path, options);
+            } catch (e) {
+                throw new Error('网络连接失败');
+            }
+
+            let result = null;
+            const text = await response.text();
+            if (text) {
+                try {
+                    result = JSON.parse(text);
+                } catch (e) {
+                    result = null;
+                }
+            }
+
+            if (!response.ok) {
+                const err = new Error((result && result.error) || '请求失败');
+                err.status = response.status;
+                err.code = result && result.code;
+                throw err;
+            }
+
+            // 登录态变化时清空缓存，防止跨账号串读
+            if (result && result.user && result.user.id !== undefined) {
+                APICache.setUser(result.user.id);
+            }
+            return result;
         };
 
-        if (data !== undefined && data !== null) {
-            options.headers['Content-Type'] = 'application/json';
-            options.body = JSON.stringify(data);
+        if (method === 'GET') {
+            return APICache.getOrFetch(path, APICache.ttlFor(path), doFetch);
         }
 
-        let response;
-        try {
-            response = await fetch(this.baseUrl + path, options);
-        } catch (e) {
-            throw new Error('网络连接失败');
-        }
-
-        let result = null;
-        const text = await response.text();
-        if (text) {
-            try {
-                result = JSON.parse(text);
-            } catch (e) {
-                result = null;
-            }
-        }
-
-        if (!response.ok) {
-            const err = new Error((result && result.error) || '请求失败');
-            err.status = response.status;
-            err.code = result && result.code;
-            throw err;
-        }
-
+        const result = await doFetch();
+        if (path === '/auth/logout' || path === '/auth/change-password') APICache.clear();
+        else APICache.onWrite(method, path);
         return result;
     },
 
@@ -134,10 +149,6 @@ const API = {
     },
 
     // ── 题库 ────────────────────────────────────────────────
-    /** 登录页品牌数据条：无需登录的聚合数字 */
-    getPublicStats() {
-        return this.get('/public/stats');
-    },
     getBanks() {
         return this.get('/banks');
     },

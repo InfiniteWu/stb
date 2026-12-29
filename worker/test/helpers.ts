@@ -3,6 +3,7 @@
  */
 
 import { SELF, env } from 'cloudflare:test';
+import { recountBank } from '../src/lib/banks';
 
 export const BASE = 'https://example.com';
 
@@ -13,13 +14,29 @@ export interface ApiResult<T = any> {
     setCookie: string | null;
 }
 
+let testIpSeq = 0;
+
+/** 生成测试用 CF-Connecting-IP：默认每次请求不同，避免匿名限流串扰用例 */
+export function nextTestIp(): string {
+    testIpSeq += 1;
+    return `198.51.100.${(testIpSeq % 250) + 1}`;
+}
+
 /** 用真实 HTTP 请求打整个 Worker（含中间件链） */
 export async function api<T = any>(
     method: string,
     path: string,
-    options: { body?: unknown; cookie?: string; origin?: string | null; contentType?: string } = {},
+    options: {
+        body?: unknown;
+        cookie?: string;
+        origin?: string | null;
+        contentType?: string;
+        cfConnectingIp?: string;
+    } = {},
 ): Promise<ApiResult<T>> {
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+        'CF-Connecting-IP': options.cfConnectingIp ?? nextTestIp(),
+    };
 
     // origin 显式传 null 表示「不带 Origin 头」；默认同源
     const origin = options.origin === undefined ? BASE : options.origin;
@@ -184,18 +201,60 @@ export async function createBankWithQuestions(
         ids.push(r.meta.last_row_id);
     }
 
-    await env.DB.prepare(
-        `UPDATE question_banks SET
-           question_count  = (SELECT COUNT(*) FROM questions WHERE bank_id = ?),
-           single_count    = (SELECT COUNT(*) FROM questions WHERE bank_id = ? AND type='single'),
-           multiple_count  = (SELECT COUNT(*) FROM questions WHERE bank_id = ? AND type='multiple'),
-           truefalse_count = (SELECT COUNT(*) FROM questions WHERE bank_id = ? AND type='truefalse')
-         WHERE id = ?`,
-    )
-        .bind(bankId, bankId, bankId, bankId, bankId)
-        .run();
+    await recountBank(env.DB, bankId);
 
     return { bankId, questionIds: ids };
+}
+
+/**
+ * 规模化题库夹具：用多值 INSERT 快速造出接近生产体量的题库，
+ * 供资源预算测试使用（vitest.config.ts 不加载 1569 题种子数据）。
+ */
+export async function seedLargeBank(
+    db: D1Database,
+    total: number,
+): Promise<{ bankId: number; ids: number[]; byType: Record<string, number[]> }> {
+    const bank = await db.prepare('INSERT INTO question_banks (name) VALUES (?)')
+        .bind(`规模化题库-${total}`)
+        .run();
+    const bankId = bank.meta.last_row_id;
+
+    const statements: D1PreparedStatement[] = [];
+    for (let base = 0; base < total; base += 20) {
+        const rows = Math.min(20, total - base);
+        const values = Array.from({ length: rows }, () => "(?, ?, ?, ?, ?, '')").join(',');
+        const binds: unknown[] = [];
+        for (let j = 0; j < rows; j++) {
+            const n = base + j;
+            const mod = n % 10;
+            const type = mod < 7 ? 'single' : mod < 9 ? 'multiple' : 'truefalse';
+            const answer = type === 'multiple' ? '[0,1]' : '0';
+            binds.push(bankId, type, `规模化题干 ${n}`, JSON.stringify(['A', 'B', 'C', 'D']), answer);
+        }
+        statements.push(
+            db.prepare(
+                `INSERT INTO questions (bank_id, type, stem, options, answer, explanation)
+                 VALUES ${values}`,
+            ).bind(...binds),
+        );
+    }
+    for (let i = 0; i < statements.length; i += 10) {
+        await db.batch(statements.slice(i, i + 10));
+    }
+
+    const { results } = await db.prepare(
+        'SELECT id, type FROM questions WHERE bank_id = ? ORDER BY id',
+    )
+        .bind(bankId)
+        .all<{ id: number; type: string }>();
+    const ids: number[] = [];
+    const byType: Record<string, number[]> = { single: [], multiple: [], truefalse: [] };
+    for (const row of results ?? []) {
+        ids.push(row.id);
+        byType[row.type]?.push(row.id);
+    }
+    await recountBank(db, bankId);
+    return { bankId, ids, byType };
 }
 
 /** 常用夹具：单选/多选/判断各一题 */

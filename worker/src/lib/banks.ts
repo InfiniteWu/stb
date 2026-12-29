@@ -3,6 +3,7 @@
  */
 
 import type { BankRow } from '../types';
+import { refreshQuestionPool } from './question-pool';
 
 /** 对外暴露的题库（含解析后的统计） */
 export interface Bank {
@@ -54,4 +55,7 @@ export async function recountBank(db: D1Database, bankId: number): Promise<void>
     )
     .bind(bankId, bankId, bankId, bankId, bankId)
     .run();
+
+  // 题目集合变化后同步刷新抽题候选池（所有增删改与导入都经由此函数）
+  await refreshQuestionPool(db, bankId);
 }

@@ -14,7 +14,13 @@
 
 import { Hono } from 'hono';
 import type { AppBindings, QuestionType } from '../types';
-import { badRequest, readJson } from '../lib/json';
+import { ApiError, badRequest, readJson } from '../lib/json';
+import {
+  digestSubmit,
+  generateAttemptToken,
+  isAttemptConflict,
+  verifyAttemptToken,
+} from '../lib/attempt';
 import {
   gradeAnswer,
   isUnanswered,
@@ -24,22 +30,25 @@ import {
 } from '../lib/grade';
 import { applyPermutation, shuffleIndices, signPermutation, unmapSelection, verifyPermutation } from '../lib/shuffle';
 import { QUESTION_TYPES } from '../lib/validate';
-import { nowStamp } from '../lib/time';
+import { toBeijingStamp } from '../lib/time';
 import { parseIntId } from '../lib/ids';
+import { loadPoolIds, sampleDistinct } from '../lib/question-pool';
 import { requireKdfSecret } from '../lib/password';
 import { currentAuth, csrfGuard, requireLogin } from '../middleware/auth';
+import { chargeWeighted } from '../middleware/rate-limit';
 
 export const practiceRoutes = new Hono<AppBindings>();
 
 /**
- * D1 单条查询最多 100 个绑定参数（见 D1 Limits），IN (...) 必须分片。
- * 写入 batch 则按此大小分批，既避开超大 batch 的体积/耗时风险，
- * 又把查询次数控制在免费版每次调用 50 次额度内（当前最大题库 1376 题约 44 次）。
+ * D1 单条 SQL 最多 100 个绑定参数（见 D1 Limits），IN (...) 与多值写入必须分片。
+ * db.batch() 中每条语句仍受此限制，但整个 batch 只占 1 次 subrequest，
+ * 且在一个 SQLite 事务内原子提交/回滚。
  */
 const IN_CHUNK_SIZE = 100;
-const WRITE_CHUNK_SIZE = 100;
-/** 带 user_id 占 1 个参数的 IN 查询分片大小（N + 1 <= 100） */
-const IN_CHUNK_WITH_USER = 99;
+/** 多值 INSERT：每条占 2（会话子查询）+ 4（列）= 6 个参数，16 行 = 96 <= 100 */
+const ANSWERS_PER_STATEMENT = 16;
+/** wrong_book UPSERT：每条占 4 个参数，25 行 = 100 */
+const WRONG_UPSERT_PER_STATEMENT = 25;
 
 function chunk<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
@@ -72,6 +81,28 @@ interface RawQuestion {
   options: string;
   answer: string;
   explanation: string | null;
+}
+
+interface AttemptSessionRow {
+  id: number;
+  total_count: number;
+  correct_count: number;
+  wrong_count: number;
+  unanswered_count: number;
+  submitted_at: string;
+  submit_digest: string | null;
+}
+
+function shapeSubmitResult(row: AttemptSessionRow) {
+  return {
+    session_id: row.id,
+    total_count: row.total_count,
+    correct_count: row.correct_count,
+    wrong_count: row.wrong_count,
+    unanswered_count: row.unanswered_count,
+    accuracy: row.total_count > 0 ? row.correct_count / row.total_count : 0,
+    submitted_at: row.submitted_at,
+  };
 }
 
 function parseCount(raw: unknown, fallback = 0): number {
@@ -131,6 +162,7 @@ practiceRoutes.post('/pick', csrfGuard, requireLogin, async (c) => {
 
   const totalWanted = wanted.reduce((sum, w) => sum + w.count, 0);
   if (totalWanted <= 0) throw badRequest('请至少选择一道题目');
+  await chargeWeighted(c, 'practice:pick', totalWanted);
 
   // 仅未答：排除该用户已作答过的题目（子查询不占绑定参数名额）
   const onlyUnanswered = body.only_unanswered === true;
@@ -138,10 +170,40 @@ practiceRoutes.post('/pick', csrfGuard, requireLogin, async (c) => {
   const secret = shuffleSecret(c.env);
   const questions: PickedQuestion[] = [];
 
-  // 每种题型一次查询；免费版每请求 50 次查询额度，这里最多 3 次
+  // 优先从维护好的候选 ID 池无偏取样，按主键取题（只读实际抽到的行）；
+  // 池缺失（如直接写库尚未刷新）时回退到旧查询，保证行为不退化。
+  const answeredIds = onlyUnanswered
+    ? new Set(
+        (
+          await c.env.DB.prepare('SELECT question_id FROM user_question_state WHERE user_id = ?')
+            .bind(user.id)
+            .all<{ question_id: number }>()
+        ).results?.map((r) => r.question_id) ?? [],
+      )
+    : null;
+
   for (const { type, count } of wanted) {
     if (count === 0) continue;
 
+    const poolIds = await loadPoolIds(c.env.DB, bankId, type);
+    if (poolIds !== null) {
+      const candidates = answeredIds ? poolIds.filter((id) => !answeredIds.has(id)) : poolIds;
+      const chosen = sampleDistinct(candidates, count);
+      for (const idChunk of chunk(chosen, IN_CHUNK_SIZE)) {
+        const placeholders = idChunk.map(() => '?').join(',');
+        const { results } = await c.env.DB.prepare(
+          `SELECT * FROM questions WHERE id IN (${placeholders})`,
+        )
+          .bind(...idChunk)
+          .all<RawQuestion>();
+        for (const row of results ?? []) {
+          questions.push(await toPickedQuestion(row, secret, shuffle));
+        }
+      }
+      continue;
+    }
+
+    // 回退路径：ORDER BY RANDOM() 会扫描该题型全部行，仅作兜底
     const sql = onlyUnanswered
       ? `SELECT * FROM questions
           WHERE bank_id = ? AND type = ?
@@ -171,6 +233,7 @@ practiceRoutes.post('/pick', csrfGuard, requireLogin, async (c) => {
     questions,
     total: questions.length,
     mode: (body.mode ?? 'random') === 'random' ? 'random' : 'sequential',
+    attempt_token: await generateAttemptToken(user.id, c.env),
   });
 });
 
@@ -180,6 +243,7 @@ practiceRoutes.post('/pick-wrong', csrfGuard, requireLogin, async (c) => {
   const body = await readJson<Record<string, unknown>>(c);
 
   const count = Math.max(parseCount(body.count, 10) || 10, 1);
+  await chargeWeighted(c, 'practice:pick-wrong', count);
 
   // 旧实现用 `if ($bankId)` 判断，使 bank_id=0 被当作「未提供」而静默忽略；
   // 这里显式区分 undefined 与非法值。
@@ -193,22 +257,40 @@ practiceRoutes.post('/pick-wrong', csrfGuard, requireLogin, async (c) => {
     params.push(bankId);
   }
 
-  const { results } = await c.env.DB.prepare(
-    `SELECT q.* FROM wrong_book wb
-     JOIN questions q ON wb.question_id = q.id
-     WHERE ${conditions.join(' AND ')}
-     ORDER BY RANDOM() LIMIT ?`,
+  // 错题候选集是用户维度动态的，不能复用题库池；
+  // 先只取 active 的 question_id（命中索引），无偏取样后再按主键取题。
+  const { results: candidates } = await c.env.DB.prepare(
+    `SELECT wb.question_id FROM wrong_book wb
+     WHERE ${conditions.join(' AND ')}`,
   )
-    .bind(...params, count)
-    .all<RawQuestion>();
+    .bind(...params)
+    .all<{ question_id: number }>();
+
+  const chosen = sampleDistinct(
+    candidates?.map((r) => r.question_id) ?? [],
+    count,
+  );
 
   const secret = shuffleSecret(c.env);
   const questions: PickedQuestion[] = [];
-  for (const row of results ?? []) {
-    questions.push(await toPickedQuestion(row, secret, false));
+  for (const idChunk of chunk(chosen, IN_CHUNK_SIZE)) {
+    const placeholders = idChunk.map(() => '?').join(',');
+    const { results } = await c.env.DB.prepare(
+      `SELECT * FROM questions WHERE id IN (${placeholders})`,
+    )
+      .bind(...idChunk)
+      .all<RawQuestion>();
+    for (const row of results ?? []) {
+      questions.push(await toPickedQuestion(row, secret, false));
+    }
   }
 
-  return c.json({ questions, total: questions.length, mode: 'wrongbook' });
+  return c.json({
+    questions,
+    total: questions.length,
+    mode: 'wrongbook',
+    attempt_token: await generateAttemptToken(user.id, c.env),
+  });
 });
 
 // ── 提交 ─────────────────────────────────────────────────────
@@ -228,7 +310,7 @@ practiceRoutes.post('/submit', csrfGuard, requireLogin, async (c) => {
   const mode = ['random', 'wrongbook', 'sequential'].includes(modeRaw) ? modeRaw : 'random';
 
   // 解析作答项，收集题目 ID
-  const items = rawAnswers.map((raw) => {
+  const parsed = rawAnswers.map((raw) => {
     const a = (raw ?? {}) as Record<string, unknown>;
     const qid = parseIntId(String(a.question_id ?? ''));
     if (qid === null) throw badRequest('question_id 不合法');
@@ -238,6 +320,69 @@ practiceRoutes.post('/submit', csrfGuard, requireLogin, async (c) => {
       shuffleToken: typeof a.shuffle_token === 'string' ? a.shuffle_token : null,
     };
   });
+
+  // 入口按题去重：同题同答案可折叠（网络重试），同题不同答案拒绝 400，
+  // 既修复 SQLite `ON CONFLICT DO UPDATE ... a second time`，也不静默吞掉冲突答案。
+  // 必须在判分与所有写入之前完成。
+  const byQuestion = new Map<
+    number,
+    { selected: number | number[] | null; shuffleToken: string | null; key: string }
+  >();
+  for (const item of parsed) {
+    const canonical =
+      Array.isArray(item.selected)
+        ? [...new Set(item.selected)].sort((a, b) => a - b)
+        : item.selected;
+    const key = JSON.stringify([canonical, item.shuffleToken]);
+    const prev = byQuestion.get(item.questionId);
+    if (prev) {
+      if (prev.key !== key) throw badRequest('同一题出现冲突答案', 'DUPLICATE_CONFLICT');
+      continue;
+    }
+    byQuestion.set(item.questionId, {
+      selected: item.selected,
+      shuffleToken: item.shuffleToken,
+      key,
+    });
+  }
+  const items = [...byQuestion.entries()].map(([questionId, { selected, shuffleToken }]) => ({
+    questionId,
+    selected,
+    shuffleToken,
+  }));
+  await chargeWeighted(c, 'practice:submit', items.length);
+
+  // attempt 令牌：客户端可传入抽题时签发的 token 以支持幂等重放；
+  // 老客户端不传时由服务端临时签发，同样享受原子 batch 与幂等保护。
+  const nowMs = Date.now();
+  const submittedAt = toBeijingStamp(nowMs);
+  const providedAttempt =
+    typeof body.attempt_token === 'string' && body.attempt_token.length > 0
+      ? body.attempt_token
+      : null;
+  let attemptExpired = false;
+  if (providedAttempt) {
+    const check = await verifyAttemptToken(providedAttempt, user.id, c.env, nowMs);
+    if (!check.valid) throw badRequest('attempt 凭证不合法', 'BAD_ATTEMPT_TOKEN');
+    attemptExpired = check.expired;
+  }
+  const digest = await digestSubmit(mode, items);
+
+  // 过期 attempt 只允许取回已成功提交的历史结果，不允许创建新会话
+  if (attemptExpired && providedAttempt) {
+    const existing = await c.env.DB.prepare(
+      `SELECT id, total_count, correct_count, wrong_count, unanswered_count,
+              submitted_at, submit_digest
+       FROM practice_sessions WHERE user_id = ? AND attempt_id = ?`,
+    )
+      .bind(user.id, providedAttempt)
+      .first<AttemptSessionRow>();
+    if (!existing) throw badRequest('attempt 已过期，请重新抽题', 'ATTEMPT_EXPIRED');
+    if (existing.submit_digest !== digest) {
+      throw new ApiError(409, 'ATTEMPT_CONFLICT', '同一 attempt 的提交内容不一致');
+    }
+    return c.json(shapeSubmitResult(existing));
+  }
 
   // 按题目 ID 取回题目：D1 单条查询最多 100 个绑定参数，
   // 超过 100 题时必须分片查询（旧的 100 题上限正好卡在这个边界上）。
@@ -324,13 +469,20 @@ practiceRoutes.post('/submit', csrfGuard, requireLogin, async (c) => {
   const bankIds = [...new Set(graded.map((g) => g.bankId))];
   const sessionBankId = bankIds.length === 1 ? bankIds[0]! : null;
 
-  const submittedAt = nowStamp();
-  const sessionResult = await c.env.DB.prepare(
-    `INSERT INTO practice_sessions
-       (user_id, bank_id, mode, total_count, correct_count, wrong_count, unanswered_count, submitted_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
+  const attemptToken = providedAttempt ?? (await generateAttemptToken(user.id, c.env, nowMs));
+  const sessionRef = '(SELECT id FROM practice_sessions WHERE user_id = ? AND attempt_id = ?)';
+
+  // ── 单次原子 batch 写入 ──
+  // session / 明细 / 错题本 / streak 移出 / 答题状态全部在同一个 SQLite 事务内，
+  // 任一条失败整体回滚，避免历史「会话已插、明细只写一半」的部分完成状态。
+  // 后续语句通过 (user_id, attempt_id) 唯一索引子查询引用本次会话 ID。
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `INSERT INTO practice_sessions
+         (user_id, bank_id, mode, total_count, correct_count, wrong_count,
+          unanswered_count, submitted_at, attempt_id, submit_digest)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
       user.id,
       sessionBankId,
       mode,
@@ -339,110 +491,114 @@ practiceRoutes.post('/submit', csrfGuard, requireLogin, async (c) => {
       wrongCount,
       unansweredCount,
       submittedAt,
-    )
-    .run();
+      attemptToken,
+      digest,
+    ),
+  ];
 
-  const sessionId = sessionResult.meta.last_row_id;
-
-  // 作答明细分批 batch 写入（每批 100 条，兼顾 batch 体积与查询次数）
-  for (const gChunk of chunk(graded, WRITE_CHUNK_SIZE)) {
-    await c.env.DB.batch(
-      gChunk.map((g) =>
-        c.env.DB.prepare(
-          `INSERT INTO practice_answers
-             (session_id, question_id, selected_answer, correct_answer, is_correct)
-           VALUES (?, ?, ?, ?, ?)`,
-        ).bind(sessionId, g.questionId, g.selectedJson, g.correctJson, g.isCorrect),
-      ),
+  // 作答明细：多值 INSERT，每条语句 <= 100 绑定参数，整批只占 1 次 subrequest
+  for (const gChunk of chunk(graded, ANSWERS_PER_STATEMENT)) {
+    const values = gChunk.map(() => `(${sessionRef}, ?, ?, ?, ?)`).join(',');
+    const binds: unknown[] = [];
+    for (const g of gChunk) {
+      binds.push(user.id, attemptToken, g.questionId, g.selectedJson, g.correctJson, g.isCorrect);
+    }
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO practice_answers
+           (session_id, question_id, selected_answer, correct_answer, is_correct)
+         VALUES ${values}`,
+      ).bind(...binds),
     );
   }
 
-  // ── 错题本维护 ──
-  // isCorrect 现在只有 0 / 1 两种取值（未作答记 0），所以未作答会一并进错题本
-  const wrongQuestionIds = graded.filter((g) => g.isCorrect === 0).map((g) => g.questionId);
-  const correctQuestionIds = graded.filter((g) => g.isCorrect === 1).map((g) => g.questionId);
-
+  // 答错 → UPSERT 加入/重新激活错题本（未作答 is_correct=0，一并进入）
+  const wrongQuestions = graded.filter((g) => g.isCorrect === 0);
   const bankOf = new Map(graded.map((g) => [g.questionId, g.bankId]));
-
-  // 答错 → 加入/重新激活错题本
-  //
-  // 旧实现用 INSERT OR IGNORE：由于 UNIQUE(user_id, question_id, bank_id)，
-  // 曾因连续答对而自动移出的题目（status='removed'）永远不会再被加回来，
-  // 这是错题本最实质的一个 bug。这里用 UPSERT 显式重置为 active。
-  if (wrongQuestionIds.length > 0) {
-    for (const qidChunk of chunk(wrongQuestionIds, WRITE_CHUNK_SIZE)) {
-      await c.env.DB.batch(
-        qidChunk.map((qid) =>
-          c.env.DB.prepare(
-            `INSERT INTO wrong_book (user_id, question_id, bank_id, status, added_at, removed_at)
-             VALUES (?, ?, ?, 'active', ?, NULL)
-             ON CONFLICT (user_id, question_id, bank_id)
-             DO UPDATE SET status = 'active', added_at = excluded.added_at, removed_at = NULL`,
-          ).bind(user.id, qid, bankOf.get(qid)!, submittedAt),
-        ),
-      );
+  for (const wChunk of chunk(wrongQuestions, WRONG_UPSERT_PER_STATEMENT)) {
+    const values = wChunk.map(() => "(?, ?, ?, 'active', ?, NULL)").join(',');
+    const binds: unknown[] = [];
+    for (const g of wChunk) {
+      binds.push(user.id, g.questionId, bankOf.get(g.questionId)!, submittedAt);
     }
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO wrong_book (user_id, question_id, bank_id, status, added_at, removed_at)
+         VALUES ${values}
+         ON CONFLICT (user_id, question_id, bank_id)
+         DO UPDATE SET status = 'active', added_at = excluded.added_at, removed_at = NULL`,
+      ).bind(...binds),
+    );
   }
 
-  // 连续答对 5 次 → 自动移出错题本
-  //
-  // 旧实现对每道题各查一次「最近 5 次作答」，20 题就是 20+ 次查询。
-  // 这里用窗口函数查询按 IN 分片批量算出所有「最近 5 次全对」的题目，
-  // 再分片更新（IN 含 user_id 等固定参数，同样受 100 绑定参数限制）。
-  if (correctQuestionIds.length > 0) {
-    const toRemove: number[] = [];
-    for (const idChunk of chunk(correctQuestionIds, IN_CHUNK_WITH_USER)) {
-      const inList = idChunk.map(() => '?').join(',');
-      const eligible = await c.env.DB.prepare(
-        `SELECT question_id
-         FROM (
-           SELECT pa.question_id AS question_id,
-                  pa.is_correct  AS is_correct,
-                  ROW_NUMBER() OVER (PARTITION BY pa.question_id ORDER BY pa.id DESC) AS rn
-           FROM practice_answers pa
-           JOIN practice_sessions ps ON pa.session_id = ps.id
-           WHERE ps.user_id = ? AND pa.question_id IN (${inList})
-         )
-         WHERE rn <= 5
-         GROUP BY question_id
-         HAVING COUNT(*) = 5 AND SUM(is_correct) = 5`,
+  // 连续答对 5 次 → 自动移出：在事务内直接基于刚写入的明细计算，
+  // 不经过 Worker 往返，也不受第 100 个绑定参数限制。
+  if (graded.some((g) => g.isCorrect === 1)) {
+    statements.push(
+      c.env.DB.prepare(
+        `UPDATE wrong_book SET status = 'removed', removed_at = ?
+         WHERE user_id = ? AND status = 'active'
+           AND question_id IN (
+             SELECT question_id FROM (
+               SELECT pa.question_id AS question_id,
+                      pa.is_correct  AS is_correct,
+                      ROW_NUMBER() OVER (PARTITION BY pa.question_id ORDER BY pa.id DESC) AS rn
+               FROM practice_answers pa
+               JOIN practice_sessions ps ON pa.session_id = ps.id
+               WHERE ps.user_id = ?
+                 AND pa.question_id IN (
+                   SELECT question_id FROM practice_answers
+                   WHERE session_id = ${sessionRef} AND is_correct = 1
+                 )
+             )
+             WHERE rn <= 5
+             GROUP BY question_id
+             HAVING COUNT(*) = 5 AND SUM(is_correct) = 5
+           )`,
+      ).bind(submittedAt, user.id, user.id, user.id, attemptToken),
+    );
+  }
+
+  // 真正给出选项的作答记为「已答」（selected_answer 为 NULL 或 '[]' 的不记）
+  statements.push(
+    c.env.DB.prepare(
+      `INSERT INTO user_question_state (user_id, question_id, bank_id, answered_at)
+       SELECT ?, pa.question_id, q.bank_id, ?
+       FROM practice_answers pa
+       JOIN questions q ON q.id = pa.question_id
+       WHERE pa.session_id = ${sessionRef}
+         AND pa.selected_answer IS NOT NULL
+         AND pa.selected_answer <> '[]'
+       ON CONFLICT (user_id, question_id)
+       DO UPDATE SET bank_id = excluded.bank_id, answered_at = excluded.answered_at`,
+    ).bind(user.id, submittedAt, user.id, attemptToken),
+  );
+
+  let batchResults: D1Result[];
+  try {
+    batchResults = await c.env.DB.batch(statements);
+  } catch (err) {
+    // 唯一约束冲突：同一 attempt 已有成功提交。摘要一致返回原结果，否则 409。
+    if (isAttemptConflict(err)) {
+      const existing = await c.env.DB.prepare(
+        `SELECT id, total_count, correct_count, wrong_count, unanswered_count,
+                submitted_at, submit_digest
+         FROM practice_sessions WHERE user_id = ? AND attempt_id = ?`,
       )
-        .bind(user.id, ...idChunk)
-        .all<{ question_id: number }>();
-      for (const r of eligible.results ?? []) toRemove.push(r.question_id);
-    }
-    if (toRemove.length > 0) {
-      for (const rmChunk of chunk(toRemove, IN_CHUNK_WITH_USER - 1)) {
-        const removeList = rmChunk.map(() => '?').join(',');
-        await c.env.DB.prepare(
-          `UPDATE wrong_book SET status = 'removed', removed_at = ?
-           WHERE user_id = ? AND status = 'active' AND question_id IN (${removeList})`,
-        )
-          .bind(submittedAt, user.id, ...rmChunk)
-          .run();
+        .bind(user.id, attemptToken)
+        .first<AttemptSessionRow>();
+      if (existing && existing.submit_digest === digest) {
+        return c.json(shapeSubmitResult(existing));
       }
+      throw new ApiError(409, 'ATTEMPT_CONFLICT', '同一 attempt 的提交内容不一致');
     }
+    throw err;
   }
 
-  // ── 答题状态 ──
-  // 真正给出选项的作答记为「已答」（selected_answer 为 NULL 或空数组的不记，
-  // 与服务端 isUnanswered 语义对齐：null 序列化为 NULL，[] 序列化为 '[]'）。
-  // 用一条 INSERT..SELECT 从刚写入的作答明细里汇总，无论多少题都只占 1 次查询。
-  await c.env.DB.prepare(
-    `INSERT INTO user_question_state (user_id, question_id, bank_id, answered_at)
-     SELECT ?, pa.question_id, q.bank_id, ?
-     FROM practice_answers pa
-     JOIN questions q ON q.id = pa.question_id
-     WHERE pa.session_id = ?
-       AND pa.selected_answer IS NOT NULL
-       AND pa.selected_answer <> '[]'
-     ON CONFLICT (user_id, question_id)
-     DO UPDATE SET bank_id = excluded.bank_id, answered_at = excluded.answered_at`,
-  )
-    .bind(user.id, submittedAt, sessionId)
-    .run();
-
-  const accuracy = total > 0 ? correctCount / total : 0;
+  const sessionId = batchResults[0]?.meta?.last_row_id;
+  if (typeof sessionId !== 'number') {
+    throw new Error('交卷事务未返回会话 ID');
+  }
 
   return c.json({
     session_id: sessionId,
@@ -450,8 +606,9 @@ practiceRoutes.post('/submit', csrfGuard, requireLogin, async (c) => {
     correct_count: correctCount,
     wrong_count: wrongCount,
     unanswered_count: unansweredCount,
-    accuracy,
+    accuracy: total > 0 ? correctCount / total : 0,
     submitted_at: submittedAt,
+    attempt_token: attemptToken,
   });
 });
 
