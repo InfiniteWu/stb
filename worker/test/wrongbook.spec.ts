@@ -36,6 +36,41 @@ describe('错题本', () => {
         expect(wb[0].status).toBe('active');
     });
 
+    it('首次入错题本时 correct_count 补算历史正确次数', async () => {
+        const { cookie } = await loginAs('u1', 'pass1234');
+        const { questionIds } = await createBankWithQuestions(SAMPLE_QUESTIONS);
+        const qid = questionIds[0]!;
+
+        // 先在其他会话里答对 2 次（此时还没有 wrong_book 记录）
+        await answerOne(cookie, qid, 1);
+        await answerOne(cookie, qid, 1);
+        expect(await getWrongItems(cookie)).toHaveLength(0);
+
+        // 第一次答错入错题本：correct_count 应补算为 2，而不是 0
+        await answerOne(cookie, qid, 0);
+        const wb = await getWrongItems(cookie);
+        expect(wb).toHaveLength(1);
+        expect(wb[0].error_count).toBe(1);
+        expect(wb[0].correct_count).toBe(2);
+        expect(wb[0].streak).toBe(0);
+
+        // 再答对一次：增量路径正常累加
+        await answerOne(cookie, qid, 1);
+        const after = (await getWrongItems(cookie))[0];
+        expect(after.correct_count).toBe(3);
+        expect(after.streak).toBe(1);
+    });
+
+    it('从未答对过的题首次入错题本 correct_count 为 0', async () => {
+        const { cookie } = await loginAs('u1', 'pass1234');
+        const { questionIds } = await createBankWithQuestions(SAMPLE_QUESTIONS);
+
+        await answerOne(cookie, questionIds[0]!, 0);
+        const wb = await getWrongItems(cookie);
+        expect(wb[0].correct_count).toBe(0);
+        expect(wb[0].error_count).toBe(1);
+    });
+
     it('移出后再次答错能重新进入（旧实现永远加不回来）', async () => {
         const { cookie } = await loginAs('u1', 'pass1234');
         const { questionIds } = await createBankWithQuestions(SAMPLE_QUESTIONS);

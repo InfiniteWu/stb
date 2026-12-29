@@ -99,6 +99,7 @@
 - `wrong_book` 新增 `error_count / correct_count / streak` 维护字段（迁移回填历史数据，交卷时按题增量更新），错题列表每行不再执行 4 个相关子查询。
 - `practice_answers` 表保留：历史会话 `answers_json` 为 NULL 时回退读取（`sessions.ts`），保留审计与回退能力。
 - Dashboard 今日统计改为 `SUM(total_count) / SUM(correct_count)` 直读 `practice_sessions`，不再扫描明细表。
+- 首次入错题本时 `correct_count` 补算历史正确次数：交卷前按题目 ID 批量聚合 `answers_json`（0006 已回填全部历史，无需查 `practice_answers`；本次会话尚未写入，不会自计）。
 - 验收：`compact-answers.spec.ts`（300 题交卷 0 条明细、Rows Written ≤1100、回退路径）+ `resource-budget.spec.ts`。
 
 ---

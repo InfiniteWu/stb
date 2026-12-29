@@ -47,9 +47,10 @@ export const practiceRoutes = new Hono<AppBindings>();
 const IN_CHUNK_SIZE = 100;
 /** 带固定参数的 IN 查询分片大小（N + 2 <= 100） */
 const IN_CHUNK_WITH_USER = 99;
-/** wrong_book UPSERT / user_question_state：每条占 4 个参数，25 行 = 100 */
-const WRONG_UPSERT_PER_STATEMENT = 25;
+/** user_question_state：每条占 4 个参数，25 行 = 100 */
 const STATE_PER_STATEMENT = 25;
+/** wrong_book UPSERT：每条占 5 个参数（含历史 correct_count），20 行 = 100 */
+const WRONG_UPSERT_PER_STATEMENT = 20;
 
 function chunk<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
@@ -509,12 +510,37 @@ practiceRoutes.post('/submit', csrfGuard, requireLogin, async (c) => {
 
   // 答错 → UPSERT 加入/重新激活错题本并累加错误数、归零 streak
   const wrongQuestions = graded.filter((g) => g.isCorrect === 0);
+
+  // 首次插入错题本时 correct_count 不能写死 0：用户此前可能已答对过该题。
+  // 0006 迁移已把全部历史（含 practice_answers 回填）收进 answers_json，
+  // 这里按题目 ID 一次批量聚合历史正确次数，避免逐题查询。
+  // 本次会话在 batch 执行时才写入，聚合不会把本次作答算进去。
+  const historyCorrect = new Map<number, number>();
+  const wrongIds = [...new Set(wrongQuestions.map((w) => w.questionId))];
+  for (const idChunk of chunk(wrongIds, IN_CHUNK_WITH_USER)) {
+    const inList = idChunk.map(() => '?').join(',');
+    const { results } = await c.env.DB.prepare(
+      `SELECT CAST(je.value->>'$.question_id' AS INTEGER) AS question_id,
+              COUNT(*) AS n
+         FROM practice_sessions ps,
+              json_each(ps.answers_json, '$.answers') je
+        WHERE ps.user_id = ?
+          AND ps.answers_json IS NOT NULL
+          AND CAST(je.value->>'$.question_id' AS INTEGER) IN (${inList})
+        GROUP BY 1`,
+    )
+      .bind(user.id, ...idChunk)
+      .all<{ question_id: number; n: number }>();
+    for (const r of results ?? []) historyCorrect.set(r.question_id, r.n);
+  }
+
   for (const wChunk of chunk(wrongQuestions, WRONG_UPSERT_PER_STATEMENT)) {
     const values = wChunk
-      .map(() => "(?, ?, ?, 'active', ?, NULL, 1, 0, 0)")
+      .map(() => "(?, ?, ?, 'active', ?, NULL, 1, ?, 0)")
       .join(',');
     const binds: unknown[] = [];
-    for (const g of wChunk) binds.push(user.id, g.questionId, g.bankId, submittedAt);
+    for (const g of wChunk)
+      binds.push(user.id, g.questionId, g.bankId, submittedAt, historyCorrect.get(g.questionId) ?? 0);
     statements.push(
       c.env.DB.prepare(
         `INSERT INTO wrong_book
