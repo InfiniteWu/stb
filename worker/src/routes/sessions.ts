@@ -214,10 +214,12 @@ sessionRoutes.get('/:id', async (c) => {
     explanation: a.explanation ?? '',
   }));
 
+  const { answers_json: _raw, ...sessionPublic } = session;
+
   return c.json({
     session: {
-      ...session,
-      bank_name: session.bank_name ?? (session.mode === 'wrongbook' ? '错题练习' : '未知题库'),
+      ...sessionPublic,
+      bank_name: sessionPublic.bank_name ?? (sessionPublic.mode === 'wrongbook' ? '错题练习' : '未知题库'),
     },
     answers,
   });
