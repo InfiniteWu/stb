@@ -294,8 +294,8 @@ const App = {
      * 页面 banner。
      *
      * 每个分页面顶部统一使用（答题页除外 —— 那里要把纵向空间全留给题目）。
-     * 背景由渐变、网格、光晕、文字遮罩四层构成，图标取自 Icons 模块，
-     * 因此图标仍然只有一份定义。
+     * 扁平页头：无背景层，图标取自 Icons 模块（因此图标仍然只有一份定义），
+     * 操作按钮直接使用全局 .btn 样式。
      *
      * @param {object} o
      * @param {string} o.icon       Icons 中的图标名
@@ -306,8 +306,6 @@ const App = {
     banner({ icon, title, subtitle, actions }) {
         return `
             <section class="page-banner">
-                <div class="page-banner-bg" aria-hidden="true"></div>
-                <div class="page-banner-scrim" aria-hidden="true"></div>
                 <div class="page-banner-inner">
                     <div class="page-banner-icon">${Icons[icon] || Icons.brand}</div>
                     <div class="page-banner-text">
