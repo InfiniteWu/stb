@@ -1191,6 +1191,7 @@ const App = {
             this.practiceResult = await API.submitPractice({
                 mode: data.mode || 'random',
                 answers: payload,
+                attempt_token: data.attempt_token,
             });
             window.location.hash = '#/practice/result';
         } catch (err) {
@@ -1304,7 +1305,11 @@ const App = {
                         return;
                     }
                     // M4：不再伪造 bank_id
-                    this.practiceData = { questions: data.questions, mode: 'wrongbook' };
+                    this.practiceData = {
+                        questions: data.questions,
+                        mode: 'wrongbook',
+                        attempt_token: data.attempt_token,
+                    };
                     window.location.hash = '#/practice/do';
                 } catch (err) {
                     alert(err.message);

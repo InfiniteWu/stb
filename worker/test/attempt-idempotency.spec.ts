@@ -89,8 +89,8 @@ describe('attempt 幂等', () => {
     it('过期 attempt 可查回已有结果，但不能新建会话', async () => {
         const { cookie, userId } = await loginAs('u1', 'pass1234');
         const { bankId, questionIds } = await createBankWithQuestions(SAMPLE_QUESTIONS);
-        // 签发 1 小时前已过期的令牌（TTL 为 30 分钟）
-        const expired = await generateAttemptToken(userId, { SERVER_KDF_SECRET: SECRET }, Date.now() - 3_600_000);
+        // 签发 25 小时前已过期的令牌（TTL 为 24 小时）
+        const expired = await generateAttemptToken(userId, { SERVER_KDF_SECRET: SECRET }, Date.now() - 25 * 3_600_000);
         const answers = [{ question_id: questionIds[0]!, selected: 1 }];
 
         const rejected = await post(
@@ -121,6 +121,28 @@ describe('attempt 幂等', () => {
         );
         expect(replay.status).toBe(200);
         expect(replay.data.session_id).toBe(inserted.meta.last_row_id);
+    });
+
+    it('长时间练习（23 小时后）仍可正常交卷', async () => {
+        const { cookie, userId } = await loginAs('u1', 'pass1234');
+        const { questionIds } = await createBankWithQuestions(SAMPLE_QUESTIONS);
+        const token = await generateAttemptToken(
+            userId,
+            { SERVER_KDF_SECRET: SECRET },
+            Date.now() - 23 * 3_600_000,
+        );
+
+        const res = await post(
+            '/api/practice/submit',
+            {
+                mode: 'random',
+                answers: [{ question_id: questionIds[0]!, selected: 1 }],
+                attempt_token: token,
+            },
+            cookie,
+        );
+        expect(res.status).toBe(200);
+        expect(res.data.total_count).toBe(1);
     });
 
     it('唯一约束冲突时整批原子回滚，不产生部分答案写入', async () => {

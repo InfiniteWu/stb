@@ -56,8 +56,8 @@
 | `wrangler.jsonc` | 新增 `ratelimits` binding（免费版可用，配置代码化）；保留 `compatibility_date: 2026-08-15` 不变 |
 | `worker/src/types.ts` | `Env` 增加 `RATE_LIMITER?: RateLimit`（本地/测试可缺省，生产必须绑定） |
 | `worker/src/middleware/rate-limit.ts`（新增） | 统一限流中间件：稳定 key（已登录 `user:${id}`；匿名仅信任 `CF-Connecting-IP`，缺失进入 `anonymous:missing-ip` 桶，绝不回退 XFF）；按资源类型设独立 binding 或共用 binding + 稳定 key，题量通过 `delta` 计权而非拼进 key；`delta = min(20, max(1, ceil(n/50)))`；超限返回 429 + `Retry-After: 60` |
-| `worker/src/index.ts` | 在 `loadSession` 之后装配限流中间件；认证入口（`/api/auth/challenge`、`/login`）使用匿名 key，其余使用用户 key |
-| Cloudflare 控制台（文档化，不放入 Worker） | **仅 1 条 WAF 速率限制规则**：表达式 `http.request.uri.path starts with "/api/*"`，按 `CF-Connecting-IP`，约 300 req/min，动作 `block`（API 不用 Managed Challenge）；5 条自定义规则可用于拦截不存在的 `/api/*` 路径等；静态资源已绕过 Worker，不计费 |
+| `worker/src/index.ts` | **认证入口限流先于 `loadSession`**（避免被拒绝的请求仍触发 SHA-256 与 D1 查询），之后再装配全局 `loadSession` 与 `apiRateLimit`；认证入口使用匿名 key，其余使用用户 key |
+| Cloudflare 控制台（文档化，不放入 Worker） | **仅 1 条 WAF 速率限制规则**：表达式 `starts_with(http.request.uri.path, "/api/")`（Ruleset Engine 函数形式，前缀不含通配符），按 `CF-Connecting-IP`，约 300 req/min，动作 `block`（API 不用 Managed Challenge）；静态资源已绕过 Worker，不计费。该规则已由用户在控制台配置，本次 Worker 部署不包含边缘 WAF 变更 |
 
 **明确约束**：Rate Limiting binding 是近似、按 PoP 分开的计数，只挡滥用，**不承担精确资源账本**。升级 Wrangler ≥ 4.157.0 / `@cloudflare/workers-types` ≥ 5.20261106.1 以启用 `delta` 本地开发支持；`vitest-pool-workers` 的 Miniflare 兼容性单独验收（配置解析、binding 注入、`limit({key, delta})` 成功/拒绝分支、与部署环境的差异记录）。
 
@@ -66,7 +66,7 @@
 | 文件 | 改动 |
 |---|---|
 | `worker/migrations/0004_attempt_id.sql`（新增） | `practice_sessions` 增加可空 `attempt_id TEXT`、`submit_digest TEXT`；`CREATE UNIQUE INDEX idx_practice_sessions_user_attempt ON practice_sessions(user_id, attempt_id)`（SQLite 中 NULL 互不冲突，历史行与并行 attempt 不受影响） |
-| `worker/src/lib/attempt.ts`（新增） | `generateAttemptToken(userId, secret, nowMs)`：密码学随机 `attempt_id` + `expires_at` + HMAC 签名，格式 `<nonce>.<exp>.<sig>`；`verifyAttemptToken(token, userId, secret)` 验签、验用户归属、验有效期；`digestSubmit(mode, answers)` 规范化 SHA-256（保留 `answers` 数组顺序；多选 `selected` 内部排序规范化；覆盖 `question_id / selected / shuffle_token`） |
+| `worker/src/lib/attempt.ts`（新增） | `ATTEMPT_TTL_MS = 24h`（匹配取消 100 题上限后的长时练习）；`generateAttemptToken(userId, env, nowMs)`：密码学随机 `attempt_id` + `expires_at` + HMAC 签名，格式 `<nonce>.<exp>.<sig>`；`verifyAttemptToken(token, userId, env, nowMs)` 验签、验用户归属、验有效期；`digestSubmit(mode, answers)` 规范化 SHA-256（保留 `answers` 数组顺序；多选 `selected` 内部排序规范化；覆盖 `question_id / selected / shuffle_token`） |
 | `worker/src/routes/practice.ts` | `pick` / `pick-wrong` 响应增加 `attempt_token`；`submit` 接受可选 `attempt_token`：<br>① 验证签名与有效期；<br>② 过期但已有成功 session → 允许返回历史结果，不允许新建；<br>③ 计算规范化内容摘要；<br>④ 全部写入（session、answers、wrong_book、streak 移出、user_question_state）**合并进一次 `db.batch()` 原子事务**，后续语句用 `(SELECT id FROM practice_sessions WHERE user_id = ? AND attempt_id = ?)` 引用会话 ID，不依赖 batch 内 `last_row_id`；<br>⑤ 唯一约束冲突 → 查已有 session：摘要相同返回原结果，不同返回 `409 Conflict`；<br>⑥ 不带 `attempt_token` 的老客户端走兼容路径（行为不变） |
 | `worker/test/attempt-idempotency.spec.ts`（新增） | 签名/过期/越权、同内容重放返回原结果、同 attempt 不同内容 409、过期后重试已有结果、batch 失败全回滚（无部分写入） |
 
@@ -86,6 +86,7 @@
 |---|---|
 | `public/js/api-cache.js`（新增） | 单文件轻量层：in-flight Promise Map 去重 + 短 TTL 内存/`sessionStorage` 缓存；键含 `user.id`（来自 `/api/auth/me`）防跨账号串读；登出/改密/账号切换清空；仅缓存低基数只读 GET（`banks`、`dashboard`、`practice/state`、`questions` 分页） |
 | `public/js/api.js` | 挂载缓存层；提交成功、清空状态、题库/题目/用户管理写操作后主动失效相关缓存 |
+| `public/js/app.js`、`public/mobile/js/app.js` | 交卷请求携带 `attempt_token: data.attempt_token`；错题练习入口保留抽题返回的 `attempt_token` |
 | `public/index.html`、`public/mobile/index.html` | 引入 `api-cache.js`（桌面、手机共用 `api.js`） |
 
 不引入 IndexedDB / 6 文件分层 / 题库版本字段：当前最大成本是随机抽题与 D1 写入，不是这些低基数 GET；背题模式 `/api/questions` 分页缓存是后续可选项。
@@ -133,17 +134,25 @@
 | 2 | 完成 | `wrangler.jsonc` 新增 `AUTH_LIMITER`(10/60s 按 IP) 与 `API_LIMITER`(120/60s 按用户+资源类别，题量通过 `delta` 计权)；`anonymousRateLimitKey` 只信任 `CF-Connecting-IP`；超限 429 + `Retry-After`；依赖升级 Wrangler 4.157.0 / workers-types 5.20261106.1 |
 | 3 | 完成 | 迁移 `0004_attempt_id.sql`；无状态 HMAC `attempt_token`（绑定 user、nonce、exp）；提交规范化摘要；**所有交卷合并为单次原子 `db.batch()`**，同内容重放返回原结果、不同内容 409、过期仅允许查回已有结果 |
 | 4 | 完成 | 迁移 `0005_question_pools.sql`（含回填）；`recountBank` 统一维护池；`pick` 从池无偏取样、`pick-wrong` 从 active 错题 ID 取样，均去除 `ORDER BY RANDOM()`；池缺失自动回退 |
-| 5 | 完成 | `public/js/api-cache.js`：在途 Promise 去重 + 低基数 GET 短 TTL 缓存 + 用户身份隔离 + 写操作主动失效，桌面/手机共用 |
-| 6 | 完成 | `compact-storage-shadow.spec.ts` 影子核算，未改生产结构；是否迁移待真实线上数据决策 |
+| 5 | 完成 | `public/js/api-cache.js`：在途 Promise 去重 + 低基数 GET 短 TTL 缓存 + 用户身份隔离 + 写操作主动失效；两端交卷与错题练习均接入 `attempt_token`；`tools/flow-attempt.mjs` 用本机 Chrome CDP 跑桌面/移动端真实 UI 流程（首次提交响应丢失 → 重放 → 仅 1 条 session、2 条明细） |
+| 6 | 完成 | `compact-storage-shadow.spec.ts` 写入收益与 JSON 体积估算，未改生产结构；是否迁移待真实线上数据决策 |
 
 ### 实测数据与兼容性记录
 
 - **抽题 Rows Read**：700 题题库抽 20 题，优化前 **982 rows read**（`ORDER BY RANDOM()` 全题型扫描），优化后 **≤ 80**（预算测试通过）。
 - **交卷 Rows Written**：300 题全对实测 **1824 rows written**（约 6.1 rows/题：`practice_answers` 表+2 索引、`user_question_state` 主键+索引、会话写入与活跃时间）。影子核算：紧凑 JSON 可消除其中 900 行（3 rows/题，约 46%），但 `user_question_state` 与 `wrong_book` 仍随题数/错题数变化；读侧需解析约 5 条会话 JSON（约 500 字节），是否迁移应以真实线上分布为准。
 - **Miniflare / `delta` 兼容**：`@cloudflare/vitest-pool-workers@0.22.0` 捆绑的 workerd `1.20260815` 不支持 `limit({ key, delta })`（运行时报错 `bad rate limit options: [delta]`）。`chargeWithLimiter` 在探测到该错误时降级为 `delta` 次 `limit({ key })`，保证本地测试可用；生产环境 Wrangler 4.157.0 部署的现代运行时直接使用原生 `delta`。
-- **验收命令**：`npm run check:styles`、`npm run typecheck`、`npm test`（10 个测试文件 / 108 个用例全部通过）。
+- **验收命令**：`npm run check:styles`、`npm run typecheck`、`npm test`（10 个测试文件 / 109 个用例全部通过）；`npm run flow:attempt`（需本机 Chrome 与本地 `wrangler dev`，桌面/移动端真实 UI 幂等流程）。
+- **复审修订**：认证入口限流提前到 `loadSession` 之前；`ATTEMPT_TTL_MS` 由 30 分钟提高到 24 小时并增加长时练习测试；`weightedDelta` 上限由 20 调整到 40（覆盖线上约 2000 题的最大题库）；WAF 表达式文档修正为 `starts_with(http.request.uri.path, "/api/")`。
 
-### 尚未纳入本次施工的控制台项
+### 尚未纳入本次施工的事项
 
-- Cloudflare 控制台的 **1 条 WAF 速率限制规则**（`http.request.uri.path starts with "/api/*"` → 按 `CF-Connecting-IP` → block）与自定义规则需人工在控制台配置，规则清单见第二节阶段 2。
+- Cloudflare 控制台的 1 条 WAF 速率限制规则（`starts_with(http.request.uri.path, "/api/")` → 按 `CF-Connecting-IP` → block）已由用户配置，本次推送与部署均不包含边缘 WAF 变更。
+- 错题本读取优化（`WRONG_SELECT` 相关子查询、列表分页）与 `practice_answers` 紧凑存储迁移留作下一轮任务。
 - `POST /api/records` 与 `study_records` 表清理待确认无外部调用方后执行。
+
+### 影子测试与资源预算测试的能力边界
+
+- `compact-storage-shadow.spec.ts` 是**写入收益估算 + JSON 体积估算**：按现有索引数量核算可消除的明细写入，并测量一份模拟会话 JSON 的字节数；`rowsReadCurrent` 未参与计算，固定 `estimatedStreakSessions = 5` 只是估算假设，不等于紧凑方案真实运行时的 Rows Read / JSON 解析 CPU 对比。是否迁移应先在真实线上数据上做完整影子性能验证。
+- `resource-budget.spec.ts` 当前覆盖普通抽题、小/大批量交卷与 Dashboard；尚未覆盖 `pick-wrong` 的 Rows Read、大规模错题本列表与分页、长时间连续练习的 attempt 生命周期。
+- `weightedDelta` 上限已调整到 40：1376 题计 28 单位，线上最大题库约 2000 题计 40 单位，仍受 512KB 请求体上限与 `API_LIMITER` 120 单位/分钟约束；若后续题库继续增长需同步复核。

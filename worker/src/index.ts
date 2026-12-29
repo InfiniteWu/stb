@@ -37,15 +37,17 @@ app.use('/api/*', async (c, next) => {
 // 测试环境的 D1 读写计数响应头（生产零开销）
 app.use('/api/*', d1BudgetHeader);
 
-// 除健康检查外，所有 /api/* 请求先解析会话，后续中间件按需拒绝
+// 认证入口先按可信 IP 限流，避免被拒绝的请求仍触发会话解析（SHA-256 + D1 查询）
+app.use('/api/auth/challenge', authRateLimit);
+app.use('/api/auth/login', authRateLimit);
+
+// 除健康检查外，所有 /api/* 请求解析会话，后续中间件按需拒绝
 app.use('/api/*', async (c, next) => {
   if (new URL(c.req.url).pathname === '/api/health') return next();
   return loadSession(c, next);
 });
 
-// 匿名认证入口限流（只信任 CF-Connecting-IP），以及已登录 API 的默认限流
-app.use('/api/auth/challenge', authRateLimit);
-app.use('/api/auth/login', authRateLimit);
+// 已登录 API 的默认限流
 app.use('/api/*', apiRateLimit);
 
 // ── 健康检查（部署冒烟用，不需要认证）──────────────────────

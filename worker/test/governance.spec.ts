@@ -144,13 +144,14 @@ describe('匿名限流与权重', () => {
             .toBe('anonymous:missing-ip');
     });
 
-    it('权重按题量计权并钳制到 [1, 20]', () => {
+    it('权重按题量计权并钳制到 [1, 40]', () => {
         expect(weightedDelta(0)).toBe(1);
         expect(weightedDelta(1)).toBe(1);
         expect(weightedDelta(50)).toBe(1);
         expect(weightedDelta(51)).toBe(2);
-        expect(weightedDelta(1376)).toBe(20);
-        expect(weightedDelta(100000)).toBe(20);
+        expect(weightedDelta(1376)).toBe(28);
+        expect(weightedDelta(2000)).toBe(40);
+        expect(weightedDelta(100000)).toBe(40);
     });
 
     it('超限抛 429 且带 Retry-After；不支持 delta 时降级多次计数', async () => {

@@ -22,9 +22,13 @@ export function anonymousRateLimitKey(c: {
   return ip ? `anonymous:${ip}` : 'anonymous:missing-ip';
 }
 
-/** 按题量/答案数计算权重，上限 20 防止单次请求权重失控 */
+/**
+ * 按题量/答案数计算权重，上限 40。
+ * 线上最大题库约 2000 题（≈40 单位），正常整库交卷不被截断；
+ * 结合 512KB 请求体上限，防止超大异常请求把单次权重推到不可控。
+ */
 export function weightedDelta(count: number): number {
-  return Math.min(20, Math.max(1, Math.ceil(count / 50)));
+  return Math.min(40, Math.max(1, Math.ceil(count / 50)));
 }
 
 /** 供单元测试直接注入 mock limiter 使用 */

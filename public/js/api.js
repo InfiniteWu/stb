@@ -200,6 +200,7 @@ const API = {
      * 提交作答。
      * answers: [{ question_id, selected, shuffle_token? }]
      * selected 为下标（单选/判断）、下标数组（多选）或 null（未作答）。
+     * attempt_token 来自 pick / pick-wrong，用于幂等重放（网络超时重试不产生第二条记录）。
      * 不再提交 is_correct —— 对错由服务端裁定。
      */
     submitPractice(data) {

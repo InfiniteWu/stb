@@ -18,7 +18,8 @@
     "smoke:auth": "node tools/smoke-auth.mjs",
     "icons": "node tools/build-icons.mjs",
     "check:styles": "node tools/check-styles.mjs",
-    "smoke:api": "node tools/smoke-api.mjs"
+    "smoke:api": "node tools/smoke-api.mjs",
+    "flow:attempt": "node tools/flow-attempt.mjs"
   },
   "dependencies": {
     "hono": "4.13.7"

@@ -1305,6 +1305,7 @@ const App = {
                 window.practiceResult = await API.submitPractice({
                     mode: data.mode || 'random',
                     answers: payload,
+                    attempt_token: data.attempt_token,
                 });
                 window.location.hash = '#/practice/result';
             } catch (error) {
@@ -1779,7 +1780,11 @@ const App = {
                 return;
             }
             // F7：不再伪造 bank_id —— 跨题库练习的归属由服务端推导
-            window.practiceData = { questions: data.questions, mode: 'wrongbook' };
+            window.practiceData = {
+                questions: data.questions,
+                mode: 'wrongbook',
+                attempt_token: data.attempt_token,
+            };
             window.location.hash = '#/practice/do';
         } catch (error) {
             alert(error.message);

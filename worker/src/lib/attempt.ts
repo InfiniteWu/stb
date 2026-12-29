@@ -10,8 +10,12 @@ import { bytesToBase64, timingSafeEqual } from './password';
 import { requireKdfSecret } from './password';
 import type { AppBindings } from '../types';
 
-/** attempt 有效期（毫秒） */
-export const ATTEMPT_TTL_MS = 30 * 60_000;
+/**
+ * attempt 有效期（毫秒）：24 小时。
+ * 练习已取消单次 100 题上限、支持整库交卷，正常作答可能持续数小时，
+ * 30 分钟会让慢速用户交卷时被判过期而无法创建新会话。
+ */
+export const ATTEMPT_TTL_MS = 24 * 60 * 60_000;
 
 const enc = new TextEncoder();
 
