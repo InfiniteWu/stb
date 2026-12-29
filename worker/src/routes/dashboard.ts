@@ -34,13 +34,13 @@ dashboardRoutes.get('/', async (c) => {
   const results = await c.env.DB.batch<
     Record<string, unknown> & { n?: number; day?: string; total?: number; correct?: number }
   >([
-    // 1) 今日答题数与答对数（同条件合并为一次扫描）
+    // 1) 今日答题数与答对数：直接汇总 practice_sessions，
+    //    口径与逐题明细一致（total_count / correct_count），不再扫描明细表
     c.env.DB.prepare(
-      `SELECT COUNT(*) AS n,
-              COALESCE(SUM(CASE WHEN pa.is_correct = 1 THEN 1 ELSE 0 END), 0) AS correct
-       FROM practice_answers pa
-       JOIN practice_sessions ps ON pa.session_id = ps.id
-       WHERE ps.user_id = ? AND ps.submitted_at >= ? AND ps.submitted_at < ?`,
+      `SELECT COALESCE(SUM(total_count), 0) AS n,
+              COALESCE(SUM(correct_count), 0) AS correct
+       FROM practice_sessions
+       WHERE user_id = ? AND submitted_at >= ? AND submitted_at < ?`,
     ).bind(user.id, start, end),
 
     // 2) 今日新增错题

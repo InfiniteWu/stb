@@ -39,9 +39,10 @@ describe('attempt 幂等', () => {
         expect(replay.data.submitted_at).toBe(first.data.submitted_at);
 
         const sessions = await env.DB.prepare('SELECT COUNT(*) AS n FROM practice_sessions').first<{ n: number }>();
-        const items = await env.DB.prepare('SELECT COUNT(*) AS n FROM practice_answers').first<{ n: number }>();
+        const row = await env.DB.prepare('SELECT answers_json FROM practice_sessions')
+            .first<{ answers_json: string }>();
         expect(sessions?.n).toBe(1);
-        expect(items?.n).toBe(2);
+        expect((JSON.parse(row!.answers_json) as { answers: unknown[] }).answers).toHaveLength(2);
     });
 
     it('同一 attempt 不同内容返回 409，不写入新会话', async () => {
@@ -168,8 +169,8 @@ describe('attempt 幂等', () => {
         expect(res.status).toBe(200);
         expect(res.data.submitted_at).toBe('2026-01-01 00:00:00');
 
-        // batch 的首条 INSERT 失败后，后续明细 INSERT 全部回滚
-        const items = await env.DB.prepare('SELECT COUNT(*) AS n FROM practice_answers').first<{ n: number }>();
-        expect(items?.n).toBe(0);
+        // batch 的首条 INSERT 失败后，后续错题/状态写入全部回滚
+        const wb = await env.DB.prepare('SELECT COUNT(*) AS n FROM wrong_book').first<{ n: number }>();
+        expect(wb?.n).toBe(0);
     });
 });

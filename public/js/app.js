@@ -1351,7 +1351,7 @@ const App = {
         if (fromWrongBook) {
             let records;
             try {
-                records = await API.getWrongBook();
+                records = await API.getAllWrongBook();
             } catch (error) {
                 c.innerHTML = `<div class="error-msg">${esc(error.message)}</div>`;
                 return;
@@ -1716,57 +1716,81 @@ const App = {
         const c = document.getElementById('page-container');
         c.innerHTML = '<div class="loading">加载中...</div>';
         try {
-            const records = await API.getWrongBook();
-            c.innerHTML = `
-                ${this.banner({ icon: 'circle-x', title: '错题本', subtitle: `共 ${records.length} 道错题` })}
-                ${
-                    records.length > 0
-                        ? `<div class="wrongbook-actions">
-                               <div class="wrongbook-actions-hint">可以直接抽题练习，也可以进入背题模式逐题看解析。</div>
-                               <div class="wrongbook-actions-buttons">
-                                   <button class="btn btn-primary" id="btn-wrong-practice">练习错题</button>
-                                   <button class="btn btn-secondary" id="btn-wrong-recite">学习错题</button>
-                               </div>
-                           </div>`
-                        : ''
-                }
-                <div class="card"><div class="card-body">
+            const first = await API.getWrongBook({ page: 1, per_page: 50 });
+            const records = [...(first.items || [])];
+            const total = first.total || 0;
+            let page = 1;
+
+            const render = () => {
+                c.innerHTML = `
+                    ${this.banner({ icon: 'circle-x', title: '错题本', subtitle: `共 ${total} 道错题` })}
                     ${
-                        records.length === 0
-                            ? `<div class="empty-state">${Icons['circle-check']}<p>暂无错题，继续加油！</p></div>`
-                            : `<div class="table-wrap"><table class="table">
-                        <thead><tr><th>题型</th><th>题干</th><th>题库</th><th>错误</th><th>连续正确</th><th>操作</th></tr></thead>
-                        <tbody>${records
-                            .map(
-                                (r) => `
-                            <tr>
-                                <td><span class="type-badge ${r.type}">${esc(this.getTypeLabel(r.type))}</span></td>
-                                <td class="stem-cell">${esc(r.stem.length > 50 ? r.stem.slice(0, 50) + '…' : r.stem)}</td>
-                                <td>${esc(r.bank_name)}</td>
-                                <td class="tnum">${esc(r.error_count)}</td>
-                                <td class="tnum">${esc(r.streak || 0)} / 5</td>
-                                <td><button class="btn btn-sm btn-ghost" data-remove-wrong="${r.id}">移除</button></td>
-                            </tr>`
-                            )
-                            .join('')}</tbody>
-                    </table></div>`
+                        total > 0
+                            ? `<div class="wrongbook-actions">
+                                   <div class="wrongbook-actions-hint">可以直接抽题练习，也可以进入背题模式逐题看解析。</div>
+                                   <div class="wrongbook-actions-buttons">
+                                       <button class="btn btn-primary" id="btn-wrong-practice">练习错题</button>
+                                       <button class="btn btn-secondary" id="btn-wrong-recite">学习错题</button>
+                                   </div>
+                               </div>`
+                            : ''
                     }
-                </div></div>
-            `;
+                    <div class="card"><div class="card-body">
+                        ${
+                            records.length === 0
+                                ? `<div class="empty-state">${Icons['circle-check']}<p>暂无错题，继续加油！</p></div>`
+                                : `<div class="table-wrap"><table class="table">
+                            <thead><tr><th>题型</th><th>题干</th><th>题库</th><th>错误</th><th>连续正确</th><th>操作</th></tr></thead>
+                            <tbody>${records
+                                .map(
+                                    (r) => `
+                                <tr>
+                                    <td><span class="type-badge ${r.type}">${esc(this.getTypeLabel(r.type))}</span></td>
+                                    <td class="stem-cell">${esc(r.stem.length > 50 ? r.stem.slice(0, 50) + '…' : r.stem)}</td>
+                                    <td>${esc(r.bank_name)}</td>
+                                    <td class="tnum">${esc(r.error_count)}</td>
+                                    <td class="tnum">${esc(r.streak || 0)} / 5</td>
+                                    <td><button class="btn btn-sm btn-ghost" data-remove-wrong="${r.id}">移除</button></td>
+                                </tr>`
+                                )
+                                .join('')}</tbody>
+                        </table></div>
+                        ${records.length < total ? '<button class="btn btn-secondary btn-block" id="btn-wrong-more">加载更多</button>' : ''}`
+                        }
+                    </div></div>
+                `;
 
-            const btn = document.getElementById('btn-wrong-practice');
-            if (btn) btn.onclick = () => this.startWrongPractice();
+                const btn = document.getElementById('btn-wrong-practice');
+                if (btn) btn.onclick = () => this.startWrongPractice();
 
-            const btnRecite = document.getElementById('btn-wrong-recite');
-            if (btnRecite) {
-                btnRecite.onclick = () => {
-                    window.location.hash = '#/recite?source=wrongbook';
-                };
-            }
+                const btnRecite = document.getElementById('btn-wrong-recite');
+                if (btnRecite) {
+                    btnRecite.onclick = () => {
+                        window.location.hash = '#/recite?source=wrongbook';
+                    };
+                }
 
-            c.querySelectorAll('[data-remove-wrong]').forEach((b) => {
-                b.onclick = () => this.removeWrong(b.dataset.removeWrong);
-            });
+                c.querySelectorAll('[data-remove-wrong]').forEach((b) => {
+                    b.onclick = () => this.removeWrong(b.dataset.removeWrong);
+                });
+
+                const more = document.getElementById('btn-wrong-more');
+                if (more) {
+                    more.onclick = async () => {
+                        more.disabled = true;
+                        try {
+                            page++;
+                            const next = await API.getWrongBook({ page, per_page: 50 });
+                            records.push(...(next.items || []));
+                            render();
+                        } catch (err) {
+                            more.disabled = false;
+                            alert(err.message);
+                        }
+                    };
+                }
+            };
+            render();
         } catch (error) {
             c.innerHTML = `<div class="error-msg">${esc(error.message)}</div>`;
         }

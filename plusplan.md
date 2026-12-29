@@ -91,19 +91,15 @@
 
 不引入 IndexedDB / 6 文件分层 / 题库版本字段：当前最大成本是随机抽题与 D1 写入，不是这些低基数 GET；背题模式 `/api/questions` 分页缓存是后续可选项。
 
-### 阶段 6：`practice_answers` 紧凑存储（先影子计算，再决定迁移）
+### 阶段 6：`practice_answers` 紧凑存储（已完成迁移）
 
-不改生产结构，先做影子核算（`worker/test/compact-storage-shadow.spec.ts` + `tools/shadow-writes.mjs`）：
+影子核算确认净收益后执行迁移 `0006_compact_answers.sql`：
 
-| 指标 | 现有明细表 | 紧凑 JSON |
-|---|---|---|
-| 交卷 Rows Written | 逐题明细 + 索引 | session JSON + 状态表 + 错题表 |
-| 错题统计 Rows Read | 明细表索引查询 | 读取相关 session |
-| streak Rows Read | 按题目查询历史 | 读取相关 session JSON |
-| JSON 解析字节数 / CPU | 基本没有 | 有 |
-| 数据传输体积 / 历史重建 | 明细列 / 直接查询 | JSON 字段 / 解析排序 |
-
-净节省 = `practice_answers` 原写入量 − 替代结构新增写入量（`user_question_state`、`wrong_book` 汇总字段仍随题数变化）。顺序语义：session JSON 保留提交顺序，跨 session 以 `id` 为第一排序、`submitted_at` 为时间维度、同时间戳以 `id` 兜底；JSON 结构带 `version` 字段。若证明净收益显著且读/CPU 未反弹，再立项迁移。
+- 新增 `practice_sessions.answers_json`（紧凑 JSON，保留提交顺序，带 `version` 字段），新交卷只写该字段，不再逐题写 `practice_answers`。
+- `wrong_book` 新增 `error_count / correct_count / streak` 维护字段（迁移回填历史数据，交卷时按题增量更新），错题列表每行不再执行 4 个相关子查询。
+- `practice_answers` 表保留：历史会话 `answers_json` 为 NULL 时回退读取（`sessions.ts`），保留审计与回退能力。
+- Dashboard 今日统计改为 `SUM(total_count) / SUM(correct_count)` 直读 `practice_sessions`，不再扫描明细表。
+- 验收：`compact-answers.spec.ts`（300 题交卷 0 条明细、Rows Written ≤1100、回退路径）+ `resource-budget.spec.ts`。
 
 ---
 
@@ -135,24 +131,23 @@
 | 3 | 完成 | 迁移 `0004_attempt_id.sql`；无状态 HMAC `attempt_token`（绑定 user、nonce、exp）；提交规范化摘要；**所有交卷合并为单次原子 `db.batch()`**，同内容重放返回原结果、不同内容 409、过期仅允许查回已有结果 |
 | 4 | 完成 | 迁移 `0005_question_pools.sql`（含回填）；`recountBank` 统一维护池；`pick` 从池无偏取样、`pick-wrong` 从 active 错题 ID 取样，均去除 `ORDER BY RANDOM()`；池缺失自动回退 |
 | 5 | 完成 | `public/js/api-cache.js`：在途 Promise 去重 + 低基数 GET 短 TTL 缓存 + 用户身份隔离 + 写操作主动失效；两端交卷与错题练习均接入 `attempt_token`；`tools/flow-attempt.mjs` 用本机 Chrome CDP 跑桌面/移动端真实 UI 流程（首次提交响应丢失 → 重放 → 仅 1 条 session、2 条明细） |
-| 6 | 完成 | `compact-storage-shadow.spec.ts` 写入收益与 JSON 体积估算，未改生产结构；是否迁移待真实线上数据决策 |
+| 6 | 完成 | 迁移 `0006_compact_answers.sql`：新交卷只写 `practice_sessions.answers_json`（`practice_answers` 保留做历史回退）；`wrong_book` 增加 `error_count/correct_count/streak` 维护字段并回填；错题本列表分页（默认 50、上限 100）并移除 4 个相关子查询；Dashboard 今日统计改读 `SUM(total_count/correct_count)` |
 
 ### 实测数据与兼容性记录
 
 - **抽题 Rows Read**：700 题题库抽 20 题，优化前 **982 rows read**（`ORDER BY RANDOM()` 全题型扫描），优化后 **≤ 80**（预算测试通过）。
-- **交卷 Rows Written**：300 题全对实测 **1824 rows written**（约 6.1 rows/题：`practice_answers` 表+2 索引、`user_question_state` 主键+索引、会话写入与活跃时间）。影子核算：紧凑 JSON 可消除其中 900 行（3 rows/题，约 46%），但 `user_question_state` 与 `wrong_book` 仍随题数/错题数变化；读侧需解析约 5 条会话 JSON（约 500 字节），是否迁移应以真实线上分布为准。
+- **交卷 Rows Written**：300 题全对优化前实测 **1824 rows written**（约 6.1 rows/题：`practice_answers` 表+2 索引、`user_question_state` 主键+索引、会话写入与活跃时间）。紧凑存储后不再逐题写明细，预算测试收紧到 ≤1100 rows（约省 40%），`compact-answers.spec.ts` 实测验证。
 - **Miniflare / `delta` 兼容**：`@cloudflare/vitest-pool-workers@0.22.0` 捆绑的 workerd `1.20260815` 不支持 `limit({ key, delta })`（运行时报错 `bad rate limit options: [delta]`）。`chargeWithLimiter` 在探测到该错误时降级为 `delta` 次 `limit({ key })`，保证本地测试可用；生产环境 Wrangler 4.157.0 部署的现代运行时直接使用原生 `delta`。
-- **验收命令**：`npm run check:styles`、`npm run typecheck`、`npm test`（10 个测试文件 / 109 个用例全部通过）；`npm run flow:attempt`（需本机 Chrome 与本地 `wrangler dev`，桌面/移动端真实 UI 幂等流程）。
+- **验收命令**：`npm run check:styles`、`npm run typecheck`、`npm test`（10 个测试文件 / 111 个用例全部通过）；`npm run flow:attempt`（需本机 Chrome 与本地 `wrangler dev`，桌面/移动端真实 UI 幂等流程）。
 - **复审修订**：认证入口限流提前到 `loadSession` 之前；`ATTEMPT_TTL_MS` 由 30 分钟提高到 24 小时并增加长时练习测试；`weightedDelta` 上限由 20 调整到 40（覆盖线上约 2000 题的最大题库）；WAF 表达式文档修正为 `starts_with(http.request.uri.path, "/api/")`。
 
 ### 尚未纳入本次施工的事项
 
 - Cloudflare 控制台的 1 条 WAF 速率限制规则（`starts_with(http.request.uri.path, "/api/")` → 按 `CF-Connecting-IP` → block）已由用户配置，本次推送与部署均不包含边缘 WAF 变更。
-- 错题本读取优化（`WRONG_SELECT` 相关子查询、列表分页）与 `practice_answers` 紧凑存储迁移留作下一轮任务。
 - `POST /api/records` 与 `study_records` 表清理待确认无外部调用方后执行。
 
-### 影子测试与资源预算测试的能力边界
+### 资源预算测试的能力边界
 
-- `compact-storage-shadow.spec.ts` 是**写入收益估算 + JSON 体积估算**：按现有索引数量核算可消除的明细写入，并测量一份模拟会话 JSON 的字节数；`rowsReadCurrent` 未参与计算，固定 `estimatedStreakSessions = 5` 只是估算假设，不等于紧凑方案真实运行时的 Rows Read / JSON 解析 CPU 对比。是否迁移应先在真实线上数据上做完整影子性能验证。
-- `resource-budget.spec.ts` 当前覆盖普通抽题、小/大批量交卷与 Dashboard；尚未覆盖 `pick-wrong` 的 Rows Read、大规模错题本列表与分页、长时间连续练习的 attempt 生命周期。
+- `resource-budget.spec.ts` 覆盖普通抽题、小/大批量交卷、Dashboard、`pick-wrong` 与错题本分页读取；长时间连续练习的 attempt 生命周期尚未覆盖。
+- 紧凑存储的回退路径（`answers_json` 为 NULL 时回退读 `practice_answers`）已有专项测试（`compact-answers.spec.ts`），但线上历史数据的实际规模未在测试中模拟。
 - `weightedDelta` 上限已调整到 40：1376 题计 28 单位，线上最大题库约 2000 题计 40 单位，仍受 512KB 请求体上限与 `API_LIMITER` 120 单位/分钟约束；若后续题库继续增长需同步复核。

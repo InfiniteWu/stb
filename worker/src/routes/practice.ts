@@ -45,10 +45,11 @@ export const practiceRoutes = new Hono<AppBindings>();
  * 且在一个 SQLite 事务内原子提交/回滚。
  */
 const IN_CHUNK_SIZE = 100;
-/** 多值 INSERT：每条占 2（会话子查询）+ 4（列）= 6 个参数，16 行 = 96 <= 100 */
-const ANSWERS_PER_STATEMENT = 16;
-/** wrong_book UPSERT：每条占 4 个参数，25 行 = 100 */
+/** 带固定参数的 IN 查询分片大小（N + 2 <= 100） */
+const IN_CHUNK_WITH_USER = 99;
+/** wrong_book UPSERT / user_question_state：每条占 4 个参数，25 行 = 100 */
 const WRONG_UPSERT_PER_STATEMENT = 25;
+const STATE_PER_STATEMENT = 25;
 
 function chunk<T>(arr: T[], size: number): T[][] {
   const out: T[][] = [];
@@ -470,18 +471,27 @@ practiceRoutes.post('/submit', csrfGuard, requireLogin, async (c) => {
   const sessionBankId = bankIds.length === 1 ? bankIds[0]! : null;
 
   const attemptToken = providedAttempt ?? (await generateAttemptToken(user.id, c.env, nowMs));
-  const sessionRef = '(SELECT id FROM practice_sessions WHERE user_id = ? AND attempt_id = ?)';
+
+  // 紧凑作答明细：按提交顺序存进会话 JSON（含 version），
+  // 不再逐题写 practice_answers（每题省 3 rows written 的表+索引开销）。
+  const answersJson = JSON.stringify({
+    version: 1,
+    answers: graded.map((g) => ({
+      question_id: g.questionId,
+      selected_answer: g.selectedJson,
+      correct_answer: g.correctJson,
+      is_correct: g.isCorrect,
+    })),
+  });
 
   // ── 单次原子 batch 写入 ──
-  // session / 明细 / 错题本 / streak 移出 / 答题状态全部在同一个 SQLite 事务内，
-  // 任一条失败整体回滚，避免历史「会话已插、明细只写一半」的部分完成状态。
-  // 后续语句通过 (user_id, attempt_id) 唯一索引子查询引用本次会话 ID。
+  // session(JSON 明细) / 错题汇总 / streak 移出 / 答题状态在同一事务内提交。
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `INSERT INTO practice_sessions
          (user_id, bank_id, mode, total_count, correct_count, wrong_count,
-          unanswered_count, submitted_at, attempt_id, submit_digest)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          unanswered_count, submitted_at, attempt_id, submit_digest, answers_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).bind(
       user.id,
       sessionBankId,
@@ -493,86 +503,80 @@ practiceRoutes.post('/submit', csrfGuard, requireLogin, async (c) => {
       submittedAt,
       attemptToken,
       digest,
+      answersJson,
     ),
   ];
 
-  // 作答明细：多值 INSERT，每条语句 <= 100 绑定参数，整批只占 1 次 subrequest
-  for (const gChunk of chunk(graded, ANSWERS_PER_STATEMENT)) {
-    const values = gChunk.map(() => `(${sessionRef}, ?, ?, ?, ?)`).join(',');
-    const binds: unknown[] = [];
-    for (const g of gChunk) {
-      binds.push(user.id, attemptToken, g.questionId, g.selectedJson, g.correctJson, g.isCorrect);
-    }
-    statements.push(
-      c.env.DB.prepare(
-        `INSERT INTO practice_answers
-           (session_id, question_id, selected_answer, correct_answer, is_correct)
-         VALUES ${values}`,
-      ).bind(...binds),
-    );
-  }
-
-  // 答错 → UPSERT 加入/重新激活错题本（未作答 is_correct=0，一并进入）
+  // 答错 → UPSERT 加入/重新激活错题本并累加错误数、归零 streak
   const wrongQuestions = graded.filter((g) => g.isCorrect === 0);
-  const bankOf = new Map(graded.map((g) => [g.questionId, g.bankId]));
   for (const wChunk of chunk(wrongQuestions, WRONG_UPSERT_PER_STATEMENT)) {
-    const values = wChunk.map(() => "(?, ?, ?, 'active', ?, NULL)").join(',');
+    const values = wChunk
+      .map(() => "(?, ?, ?, 'active', ?, NULL, 1, 0, 0)")
+      .join(',');
     const binds: unknown[] = [];
-    for (const g of wChunk) {
-      binds.push(user.id, g.questionId, bankOf.get(g.questionId)!, submittedAt);
-    }
+    for (const g of wChunk) binds.push(user.id, g.questionId, g.bankId, submittedAt);
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO wrong_book (user_id, question_id, bank_id, status, added_at, removed_at)
+        `INSERT INTO wrong_book
+           (user_id, question_id, bank_id, status, added_at, removed_at,
+            error_count, correct_count, streak)
          VALUES ${values}
          ON CONFLICT (user_id, question_id, bank_id)
-         DO UPDATE SET status = 'active', added_at = excluded.added_at, removed_at = NULL`,
+         DO UPDATE SET status = 'active', added_at = excluded.added_at, removed_at = NULL,
+                       error_count = wrong_book.error_count + 1, streak = 0`,
       ).bind(...binds),
     );
   }
 
-  // 连续答对 5 次 → 自动移出：在事务内直接基于刚写入的明细计算，
-  // 不经过 Worker 往返，也不受第 100 个绑定参数限制。
-  if (graded.some((g) => g.isCorrect === 1)) {
+  // 答对 → 在已有错题记录上累加正确数与当前连续答对数（按题库分组，IN <= 98 + 2 参数）
+  const correctByBank = new Map<number, number[]>();
+  for (const g of graded) {
+    if (g.isCorrect === 1) {
+      const list = correctByBank.get(g.bankId) ?? [];
+      list.push(g.questionId);
+      correctByBank.set(g.bankId, list);
+    }
+  }
+  for (const [bid, qids] of correctByBank) {
+    for (const idChunk of chunk(qids, IN_CHUNK_WITH_USER - 1)) {
+      const inList = idChunk.map(() => '?').join(',');
+      statements.push(
+        c.env.DB.prepare(
+          `UPDATE wrong_book
+              SET correct_count = correct_count + 1, streak = streak + 1
+            WHERE user_id = ? AND bank_id = ? AND question_id IN (${inList})`,
+        ).bind(user.id, bid, ...idChunk),
+      );
+    }
+  }
+
+  // 连续答对 5 次 → 自动移出（streak 已在事务内更新完毕，单条语句完成）
+  if (correctByBank.size > 0) {
     statements.push(
       c.env.DB.prepare(
         `UPDATE wrong_book SET status = 'removed', removed_at = ?
-         WHERE user_id = ? AND status = 'active'
-           AND question_id IN (
-             SELECT question_id FROM (
-               SELECT pa.question_id AS question_id,
-                      pa.is_correct  AS is_correct,
-                      ROW_NUMBER() OVER (PARTITION BY pa.question_id ORDER BY pa.id DESC) AS rn
-               FROM practice_answers pa
-               JOIN practice_sessions ps ON pa.session_id = ps.id
-               WHERE ps.user_id = ?
-                 AND pa.question_id IN (
-                   SELECT question_id FROM practice_answers
-                   WHERE session_id = ${sessionRef} AND is_correct = 1
-                 )
-             )
-             WHERE rn <= 5
-             GROUP BY question_id
-             HAVING COUNT(*) = 5 AND SUM(is_correct) = 5
-           )`,
-      ).bind(submittedAt, user.id, user.id, user.id, attemptToken),
+         WHERE user_id = ? AND status = 'active' AND streak >= 5`,
+      ).bind(submittedAt, user.id),
     );
   }
 
   // 真正给出选项的作答记为「已答」（selected_answer 为 NULL 或 '[]' 的不记）
-  statements.push(
-    c.env.DB.prepare(
-      `INSERT INTO user_question_state (user_id, question_id, bank_id, answered_at)
-       SELECT ?, pa.question_id, q.bank_id, ?
-       FROM practice_answers pa
-       JOIN questions q ON q.id = pa.question_id
-       WHERE pa.session_id = ${sessionRef}
-         AND pa.selected_answer IS NOT NULL
-         AND pa.selected_answer <> '[]'
-       ON CONFLICT (user_id, question_id)
-       DO UPDATE SET bank_id = excluded.bank_id, answered_at = excluded.answered_at`,
-    ).bind(user.id, submittedAt, user.id, attemptToken),
+  const answered = graded.filter(
+    (g) => g.selectedJson !== null && g.selectedJson !== '[]',
   );
+  for (const sChunk of chunk(answered, STATE_PER_STATEMENT)) {
+    const values = sChunk.map(() => '(?, ?, ?, ?)').join(',');
+    const binds: unknown[] = [];
+    for (const g of sChunk) binds.push(user.id, g.questionId, g.bankId, submittedAt);
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO user_question_state (user_id, question_id, bank_id, answered_at)
+         VALUES ${values}
+         ON CONFLICT (user_id, question_id)
+         DO UPDATE SET bank_id = excluded.bank_id, answered_at = excluded.answered_at`,
+      ).bind(...binds),
+    );
+  }
 
   let batchResults: D1Result[];
   try {

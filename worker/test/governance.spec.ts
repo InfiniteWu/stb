@@ -78,9 +78,10 @@ describe('交卷入口去重', () => {
         );
         expect(res.status).toBe(200);
         expect(res.data.total_count).toBe(1);
-        const count = await env.DB.prepare('SELECT COUNT(*) AS n FROM practice_answers')
-            .first<{ n: number }>();
-        expect(count?.n).toBe(1);
+        const row = await env.DB.prepare('SELECT answers_json FROM practice_sessions')
+            .first<{ answers_json: string }>();
+        const parsed = JSON.parse(row!.answers_json) as { answers: unknown[] };
+        expect(parsed.answers).toHaveLength(1);
     });
 
     it('同题不同答案返回 400，且不写入任何数据', async () => {

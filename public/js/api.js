@@ -229,8 +229,22 @@ const API = {
     },
 
     // ── 错题本 ──────────────────────────────────────────────
+    /** 分页错题列表：{ total, page, per_page, items } */
     getWrongBook(params) {
         return this.get('/wrongbook' + this.qs(params));
+    },
+    /** 背题模式用：逐页拉取全部错题，避免单次全量查询 */
+    async getAllWrongBook() {
+        const items = [];
+        let page = 1;
+        let total = 0;
+        do {
+            const res = await this.getWrongBook({ page, per_page: 100 });
+            items.push(...(res.items || []));
+            total = res.total || 0;
+            page++;
+        } while (items.length < total && page <= 100);
+        return items;
     },
     getTodayWrong() {
         return this.get('/wrongbook/today');

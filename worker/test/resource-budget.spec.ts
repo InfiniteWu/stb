@@ -87,9 +87,9 @@ describe('资源预算', () => {
         const res = await budgetRequest('POST', '/api/practice/submit', { mode: 'random', answers }, cookie);
         expect(res.status).toBe(200);
         expect(res.data.total_count).toBe(300);
-        // 实测约 6 rows/题：practice_answers 表+2 索引、user_question_state
-        // 主键+索引、以及会话活跃时间更新；留一定余量作为回退预算上限
-        expect(res.rowsWritten).toBeLessThanOrEqual(2000);
+        // 紧凑存储后不再逐题写 practice_answers（省 3 rows/题）：
+        // 主要剩 user_question_state 主键+索引（2 rows/题）与会话写入
+        expect(res.rowsWritten).toBeLessThanOrEqual(1100);
     });
 
     it('Dashboard 聚合查询：一次 batch 完成，Rows Read 有界', async () => {
@@ -103,5 +103,26 @@ describe('资源预算', () => {
         const res = await budgetRequest('GET', '/api/dashboard', undefined, cookie);
         expect(res.status).toBe(200);
         expect(res.rowsRead).toBeLessThanOrEqual(120);
+    });
+
+    it('pick-wrong 与错题本分页：读取量随历史增长保持有界', async () => {
+        const { cookie } = await loginAs('u1', 'pass1234');
+        const { byType } = await seedLargeBank(env.DB, 200);
+        const ids = byType.single!.slice(0, 30);
+        // 30 题全答错 → 30 条错题
+        const answers = ids.map((qid) => ({ question_id: qid, selected: 1 }));
+        expect((await budgetRequest('POST', '/api/practice/submit', { mode: 'random', answers }, cookie)).status).toBe(200);
+
+        const pickWrong = await budgetRequest('POST', '/api/practice/pick-wrong', { count: 10 }, cookie);
+        expect(pickWrong.status).toBe(200);
+        expect(pickWrong.data.questions).toHaveLength(10);
+        expect(pickWrong.rowsRead).toBeLessThanOrEqual(80);
+
+        const list = await budgetRequest('GET', '/api/wrongbook?page=1&per_page=20', undefined, cookie);
+        expect(list.status).toBe(200);
+        expect(list.data.total).toBe(30);
+        expect(list.data.items).toHaveLength(20);
+        // 每行不再执行相关子查询：只需读 20 条错题及关联题目/题库
+        expect(list.rowsRead).toBeLessThanOrEqual(80);
     });
 });

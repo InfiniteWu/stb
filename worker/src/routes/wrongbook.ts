@@ -1,7 +1,7 @@
 /**
  * 错题本 API
  *
- *   GET    /api/wrongbook          错题列表
+ *   GET    /api/wrongbook          错题列表（分页）
  *   GET    /api/wrongbook/today    今日新增错题
  *   GET    /api/wrongbook/:id      单条错题
  *   POST   /api/wrongbook          手动加入错题本
@@ -10,7 +10,7 @@
 
 import { Hono } from 'hono';
 import type { AppBindings } from '../types';
-import { badRequest, notFound, readJson } from '../lib/json';
+import { badRequest, notFound, readJson, readPagination } from '../lib/json';
 import { parseIntId } from '../lib/ids';
 import { nowStamp, todayBounds } from '../lib/time';
 import { currentAuth, csrfGuard, requireLogin } from '../middleware/auth';
@@ -22,36 +22,14 @@ wrongBookRoutes.use('*', requireLogin);
 /**
  * 错题查询的公共列。
  *
- * 旧实现的 error_count / correct_count 子查询只按 question_id 过滤，
- * **没有按用户过滤** —— 多个用户共用同一道题时，会统计到别人的作答，
- * 等于把他人练习情况泄露出来。这里全部以 wb.user_id 收敛到当前用户。
+ * error_count / correct_count / streak 改为 wrong_book 上的维护字段
+ * （迁移 0006 回填历史数据，交卷时按题增量更新），列表每行不再执行
+ * 4 个相关子查询，读取成本与历史作答量解耦。
  */
 const WRONG_SELECT = `
   SELECT wb.*,
          q.stem, q.type, q.options, q.answer, q.explanation,
-         qb.name AS bank_name,
-         (SELECT COUNT(*) FROM practice_answers pa
-            JOIN practice_sessions ps ON pa.session_id = ps.id
-           WHERE ps.user_id = wb.user_id AND pa.question_id = wb.question_id
-             AND pa.is_correct = 0) AS error_count,
-         (SELECT COUNT(*) FROM practice_answers pa
-            JOIN practice_sessions ps ON pa.session_id = ps.id
-           WHERE ps.user_id = wb.user_id AND pa.question_id = wb.question_id
-             AND pa.is_correct = 1) AS correct_count,
-         -- 当前「连续答对」数 = 最近一次非答对（答错或未作答）之后的答对次数。
-         -- 与服务端移出规则（最近 5 次全对）严格等价：streak >= 5 ⇔ 会被移出，
-         -- 所以界面上的 X / 5 与「还差几次」始终对得上。
-         -- 此前界面用的是 correct_count（历史累计），答错后不会归零，
-         -- 会出现「显示 5/5 却没被移出」的矛盾。
-         (SELECT COUNT(*) FROM practice_answers pa3
-            JOIN practice_sessions ps3 ON pa3.session_id = ps3.id
-           WHERE ps3.user_id = wb.user_id AND pa3.question_id = wb.question_id
-             AND pa3.id > COALESCE((
-                   SELECT MAX(pa4.id) FROM practice_answers pa4
-                     JOIN practice_sessions ps4 ON pa4.session_id = ps4.id
-                    WHERE ps4.user_id = wb.user_id AND pa4.question_id = wb.question_id
-                      AND (pa4.is_correct IS NULL OR pa4.is_correct <> 1)
-                 ), 0)) AS streak
+         qb.name AS bank_name
   FROM wrong_book wb
   JOIN questions q ON wb.question_id = q.id
   JOIN question_banks qb ON wb.bank_id = qb.id
@@ -73,6 +51,7 @@ interface WrongRow {
   bank_name: string;
   error_count: number;
   correct_count: number;
+  streak: number;
 }
 
 function shape(row: WrongRow) {
@@ -81,6 +60,7 @@ function shape(row: WrongRow) {
     options: safeArray(row.options),
     answer: safeJson(row.answer),
     explanation: row.explanation ?? '',
+    streak: row.streak ?? 0,
   };
 }
 
@@ -101,9 +81,10 @@ function safeJson(raw: string): number | number[] {
   }
 }
 
-// ── 列表 ─────────────────────────────────────────────────────
+// ── 列表（分页）────────────────────────────────────────────────
 wrongBookRoutes.get('/', async (c) => {
   const { user } = currentAuth(c);
+  const { page, perPage, offset } = readPagination(c, { defaultPerPage: 50, maxPerPage: 100 });
 
   const conditions = ['wb.user_id = ?', "wb.status = 'active'"];
   const params: unknown[] = [user.id];
@@ -116,13 +97,24 @@ wrongBookRoutes.get('/', async (c) => {
     params.push(bankId);
   }
 
-  const { results } = await c.env.DB.prepare(
-    `${WRONG_SELECT} WHERE ${conditions.join(' AND ')} ORDER BY wb.added_at DESC, wb.id DESC`,
-  )
-    .bind(...params)
-    .all<WrongRow>();
+  const where = conditions.join(' AND ');
+  const [countRow, list] = await Promise.all([
+    c.env.DB.prepare(`SELECT COUNT(*) AS n FROM wrong_book wb WHERE ${where}`)
+      .bind(...params)
+      .first<{ n: number }>(),
+    c.env.DB.prepare(
+      `${WRONG_SELECT} WHERE ${where} ORDER BY wb.added_at DESC, wb.id DESC LIMIT ? OFFSET ?`,
+    )
+      .bind(...params, perPage, offset)
+      .all<WrongRow>(),
+  ]);
 
-  return c.json((results ?? []).map(shape));
+  return c.json({
+    total: countRow?.n ?? 0,
+    page,
+    per_page: perPage,
+    items: (list.results ?? []).map(shape),
+  });
 });
 
 // ── 今日错题 ─────────────────────────────────────────────────
@@ -177,11 +169,13 @@ wrongBookRoutes.post('/', csrfGuard, async (c) => {
   if (!q) throw notFound('题目不存在');
   if (q.bank_id !== bankId) throw badRequest('题目与题库不匹配');
 
+  // 手动重新加入时归零 streak，避免历史 streak >= 5 在下一次交卷时被误移出
   const result = await c.env.DB.prepare(
-    `INSERT INTO wrong_book (user_id, question_id, bank_id, status, added_at, removed_at)
-     VALUES (?, ?, ?, 'active', ?, NULL)
+    `INSERT INTO wrong_book
+       (user_id, question_id, bank_id, status, added_at, removed_at, streak)
+     VALUES (?, ?, ?, 'active', ?, NULL, 0)
      ON CONFLICT (user_id, question_id, bank_id)
-     DO UPDATE SET status = 'active', added_at = excluded.added_at, removed_at = NULL`,
+     DO UPDATE SET status = 'active', added_at = excluded.added_at, removed_at = NULL, streak = 0`,
   )
     .bind(user.id, questionId, bankId, nowStamp())
     .run();
@@ -203,7 +197,6 @@ wrongBookRoutes.put('/:id/remove', csrfGuard, async (c) => {
   const { user } = currentAuth(c);
   const id = parseIntId(c.req.param('id'));
   if (id === null) throw badRequest('错题 ID 不合法');
-
 
   const result = await c.env.DB.prepare(
     `UPDATE wrong_book SET status = 'removed', removed_at = ?

@@ -98,7 +98,7 @@ describe('答题状态', () => {
             cookie,
         );
         expect((await get(`/api/practice/state?bank_id=${bankId}`, cookie)).data.answered).toBe(1);
-        expect((await get('/api/wrongbook', cookie)).data).toHaveLength(1);
+        expect((await get('/api/wrongbook', cookie)).data.items).toHaveLength(1);
 
         const clear = await post('/api/practice/state/clear', { bank_id: bankId }, cookie);
         expect(clear.status).toBe(200);
@@ -109,7 +109,7 @@ describe('答题状态', () => {
         expect(after.data.unanswered).toBe(6);
         // 练习记录与错题本不受影响
         expect((await get('/api/sessions', cookie)).data.total).toBe(1);
-        expect((await get('/api/wrongbook', cookie)).data).toHaveLength(1);
+        expect((await get('/api/wrongbook', cookie)).data.items).toHaveLength(1);
     });
 
     it('全库汇总只返回有状态的库，且按用户隔离', async () => {

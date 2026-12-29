@@ -1267,70 +1267,93 @@ const App = {
         titleEl.textContent = '错题本';
         page.innerHTML = '<div class="m-loading"><div class="m-spinner"></div>加载中...</div>';
         try {
-            const records = await API.getWrongBook();
+            const first = await API.getWrongBook({ page: 1, per_page: 50 });
+            const records = [...(first.items || [])];
+            const total = first.total || 0;
+            let pageNo = 1;
             if (records.length === 0) {
                 page.innerHTML = `<div class="m-empty"><span data-icon="circle-check"></span><p>暂无错题</p></div>`;
                 this.hydrateIcons(page);
                 return;
             }
 
-            page.innerHTML = `
-                <div class="m-text-sm m-text-muted tnum m-mb-12">共 ${records.length} 道错题</div>
-                <div class="m-wrong-actions">
-                    <button class="m-btn m-btn-primary m-btn-sm" id="wrong-practice">练习错题</button>
-                    <button class="m-btn m-btn-secondary m-btn-sm" id="wrong-recite">学习错题</button>
-                </div>
-                ${records
-                    .map(
-                        (r) => `
-                    <div class="m-wrong-item">
-                        <div class="m-wrong-header">
-                            <span class="m-badge">${esc(this.getTypeLabel(r.type))}</span>
-                            <span class="m-text-sm m-text-muted">${esc(r.bank_name)}</span>
-                        </div>
-                        <div class="m-wrong-stem">${esc(r.stem)}</div>
-                        <div class="m-wrong-footer">
-                            <span class="m-wrong-meta tnum">错 ${esc(r.error_count)} 次 · 连对 ${esc(r.streak || 0)}/5</span>
-                            <button class="m-btn m-btn-secondary m-btn-sm" data-remove-wrong="${r.id}">移除</button>
-                        </div>
-                    </div>`
-                    )
-                    .join('')}`;
+            const render = () => {
+                page.innerHTML = `
+                    <div class="m-text-sm m-text-muted tnum m-mb-12">共 ${total} 道错题</div>
+                    <div class="m-wrong-actions">
+                        <button class="m-btn m-btn-primary m-btn-sm" id="wrong-practice">练习错题</button>
+                        <button class="m-btn m-btn-secondary m-btn-sm" id="wrong-recite">学习错题</button>
+                    </div>
+                    ${records
+                        .map(
+                            (r) => `
+                        <div class="m-wrong-item">
+                            <div class="m-wrong-header">
+                                <span class="m-badge">${esc(this.getTypeLabel(r.type))}</span>
+                                <span class="m-text-sm m-text-muted">${esc(r.bank_name)}</span>
+                            </div>
+                            <div class="m-wrong-stem">${esc(r.stem)}</div>
+                            <div class="m-wrong-footer">
+                                <span class="m-wrong-meta tnum">错 ${esc(r.error_count)} 次 · 连对 ${esc(r.streak || 0)}/5</span>
+                                <button class="m-btn m-btn-secondary m-btn-sm" data-remove-wrong="${r.id}">移除</button>
+                            </div>
+                        </div>`
+                        )
+                        .join('')}
+                    ${records.length < total ? '<button class="m-btn m-btn-secondary m-mt-12" id="wrong-more">加载更多</button>' : ''}`;
 
-            document.getElementById('wrong-practice').addEventListener('click', async () => {
-                try {
-                    const data = await API.pickWrongQuestions({ count: 20 });
-                    if (!data.questions || !data.questions.length) {
-                        alert('错题本为空');
-                        return;
-                    }
-                    // M4：不再伪造 bank_id
-                    this.practiceData = {
-                        questions: data.questions,
-                        mode: 'wrongbook',
-                        attempt_token: data.attempt_token,
-                    };
-                    window.location.hash = '#/practice/do';
-                } catch (err) {
-                    alert(err.message);
-                }
-            });
-
-            document.getElementById('wrong-recite').addEventListener('click', () => {
-                window.location.hash = '#/recite?source=wrongbook';
-            });
-
-            page.querySelectorAll('[data-remove-wrong]').forEach((b) => {
-                b.addEventListener('click', async () => {
-                    if (!confirm('确定移除？')) return;
+                document.getElementById('wrong-practice').addEventListener('click', async () => {
                     try {
-                        await API.removeWrong(b.dataset.removeWrong);
-                        this.renderWrongBook(page, titleEl);
+                        const data = await API.pickWrongQuestions({ count: 20 });
+                        if (!data.questions || !data.questions.length) {
+                            alert('错题本为空');
+                            return;
+                        }
+                        // M4：不再伪造 bank_id
+                        this.practiceData = {
+                            questions: data.questions,
+                            mode: 'wrongbook',
+                            attempt_token: data.attempt_token,
+                        };
+                        window.location.hash = '#/practice/do';
                     } catch (err) {
                         alert(err.message);
                     }
                 });
-            });
+
+                document.getElementById('wrong-recite').addEventListener('click', () => {
+                    window.location.hash = '#/recite?source=wrongbook';
+                });
+
+                page.querySelectorAll('[data-remove-wrong]').forEach((b) => {
+                    b.addEventListener('click', async () => {
+                        if (!confirm('确定移除？')) return;
+                        try {
+                            await API.removeWrong(b.dataset.removeWrong);
+                            this.renderWrongBook(page, titleEl);
+                        } catch (err) {
+                            alert(err.message);
+                        }
+                    });
+                });
+
+                const more = document.getElementById('wrong-more');
+                if (more) {
+                    more.addEventListener('click', async () => {
+                        more.disabled = true;
+                        try {
+                            pageNo++;
+                            const next = await API.getWrongBook({ page: pageNo, per_page: 50 });
+                            records.push(...(next.items || []));
+                            render();
+                        } catch (err) {
+                            more.disabled = false;
+                            alert(err.message);
+                        }
+                    });
+                }
+            };
+            render();
         } catch (err) {
             page.innerHTML = `<div class="m-empty"><p>${esc(err.message)}</p></div>`;
         }
@@ -1600,7 +1623,7 @@ const App = {
         if (fromWrongBook) {
             let records;
             try {
-                records = await API.getWrongBook();
+                records = await API.getAllWrongBook();
             } catch (err) {
                 page.innerHTML = `<div class="m-empty"><p>${esc(err.message)}</p></div>`;
                 return;

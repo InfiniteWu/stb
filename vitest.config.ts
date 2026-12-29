@@ -15,7 +15,8 @@ export default defineConfig(async () => {
             m.name.startsWith('0001') ||
             m.name.startsWith('0003') ||
             m.name.startsWith('0004') ||
-            m.name.startsWith('0005'),
+            m.name.startsWith('0005') ||
+            m.name.startsWith('0006'),
     );
 
     return {

@@ -128,8 +128,8 @@ describe('判分', () => {
         );
 
         const wb = await get('/api/wrongbook', cookie);
-        expect(wb.data).toHaveLength(2);
-        expect(wb.data.map((r: any) => r.question_id).sort()).toEqual(
+        expect(wb.data.items).toHaveLength(2);
+        expect(wb.data.items.map((r: any) => r.question_id).sort()).toEqual(
             [questionIds[0]!, questionIds[2]!].sort(),
         );
     });

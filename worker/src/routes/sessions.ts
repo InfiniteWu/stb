@@ -131,32 +131,78 @@ sessionRoutes.get('/:id', async (c) => {
      WHERE ps.id = ? AND ps.user_id = ?`,
   )
     .bind(id, user.id)
-    .first<Record<string, unknown> & { mode: string; bank_name: string | null }>();
+    .first<Record<string, unknown> & { mode: string; bank_name: string | null; answers_json: string | null }>();
 
   if (!session) throw notFound('记录不存在');
 
-  const { results } = await c.env.DB.prepare(
-    `SELECT pa.id, pa.question_id, pa.selected_answer, pa.correct_answer, pa.is_correct,
-            q.stem, q.type, q.options, q.explanation
-     FROM practice_answers pa
-     JOIN questions q ON pa.question_id = q.id
-     WHERE pa.session_id = ?
-     ORDER BY pa.id`,
-  )
-    .bind(id)
-    .all<{
-      id: number;
-      question_id: number;
-      selected_answer: string | null;
-      correct_answer: string;
-      is_correct: number | null;
-      stem: string;
-      type: string;
-      options: string;
-      explanation: string | null;
-    }>();
+  type AnswerRow = {
+    id: number;
+    question_id: number;
+    selected_answer: string | null;
+    correct_answer: string;
+    is_correct: number | null;
+    stem: string;
+    type: string;
+    options: string;
+    explanation: string | null;
+  };
 
-  const answers = (results ?? []).map((a) => ({
+  let rawAnswers: AnswerRow[] = [];
+
+  if (typeof session.answers_json === 'string') {
+    // 紧凑明细：从会话 JSON 读取有序作答，再按主键分片取题干与解析
+    const parsed = JSON.parse(session.answers_json) as {
+      version?: number;
+      answers?: Array<{
+        question_id: number;
+        selected_answer: string | null;
+        correct_answer: string;
+        is_correct: number | null;
+      }>;
+    };
+    const compact = parsed.answers ?? [];
+    const questionById = new Map<number, { stem: string; type: string; options: string; explanation: string | null }>();
+    const ids = [...new Set(compact.map((a) => a.question_id))];
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const placeholders = chunk.map(() => '?').join(',');
+      const { results } = await c.env.DB.prepare(
+        `SELECT id, stem, type, options, explanation FROM questions WHERE id IN (${placeholders})`,
+      )
+        .bind(...chunk)
+        .all<{ id: number; stem: string; type: string; options: string; explanation: string | null }>();
+      for (const q of results ?? []) questionById.set(q.id, q);
+    }
+    rawAnswers = compact.map((a, idx) => {
+      const q = questionById.get(a.question_id);
+      return {
+        id: idx + 1,
+        question_id: a.question_id,
+        selected_answer: a.selected_answer,
+        correct_answer: a.correct_answer,
+        is_correct: a.is_correct,
+        stem: q?.stem ?? '',
+        type: q?.type ?? 'single',
+        options: q?.options ?? '[]',
+        explanation: q?.explanation ?? null,
+      };
+    });
+  } else {
+    // 历史回退：未回填的旧会话仍从 practice_answers 读取
+    const { results } = await c.env.DB.prepare(
+      `SELECT pa.id, pa.question_id, pa.selected_answer, pa.correct_answer, pa.is_correct,
+              q.stem, q.type, q.options, q.explanation
+       FROM practice_answers pa
+       JOIN questions q ON pa.question_id = q.id
+       WHERE pa.session_id = ?
+       ORDER BY pa.id`,
+    )
+      .bind(id)
+      .all<AnswerRow>();
+    rawAnswers = results ?? [];
+  }
+
+  const answers = rawAnswers.map((a) => ({
     ...a,
     // 单选/判断为数字，多选为数组 —— 前端必须按数组归一化处理，
     // 旧前端用 `oi === correct_answer` 比较，多选题永远不成立。
